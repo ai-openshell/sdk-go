@@ -19,6 +19,7 @@ type Client struct {
 	sandboxStore       *objectStore[*types.Sandbox]
 	templateStore      *objectStore[*types.SandboxWorkloadTemplate]
 	providerStore      *objectStore[*types.Provider]
+	secretStore        *objectStore[*types.Secret]
 	workspaceStore     *objectStore[*types.Workspace]
 	memberStore        *objectStore[*types.WorkspaceMember]
 	sandboxBroadcaster *watchBroadcaster[*types.Sandbox]
@@ -29,6 +30,7 @@ type Client struct {
 	logsWatch      v1.SandboxLogsWatchInterface
 	templates      v1.SandboxTemplateInterface
 	providers      v1.ProviderInterface
+	secrets        v1.SecretInterface
 	services       v1.ServiceInterface
 	exec           v1.ExecInterface
 	files          v1.FileInterface
@@ -78,6 +80,7 @@ func NewClient(opts ...ClientOption) *Client {
 		sandboxStore:       newobjectStore(sandboxName, copySandbox),
 		templateStore:      newobjectStore(sandboxWorkloadTemplate, copySandboxWorkloadTemplate),
 		providerStore:      newobjectStore(providerName, copyProvider),
+		secretStore:        newobjectStore(secretName, copySecret),
 		workspaceStore:     newobjectStore(workspaceName, copyWorkspace),
 		memberStore:        newobjectStore(memberName, copyMember),
 		sandboxBroadcaster: newWatchBroadcaster[*types.Sandbox](),
@@ -90,6 +93,7 @@ func NewClient(opts ...ClientOption) *Client {
 	fc.logsWatch = sandboxes
 	fc.templates = newFakeSandboxTemplateClient(fc.templateStore, fc.isClosed)
 	fc.providers = newFakeProviderClient(fc.providerStore, fc.isClosed)
+	fc.secrets = newFakeSecretClient(fc.secretStore, fc.isClosed)
 	fc.services = newFakeServiceClient(fc.isClosed)
 	fc.exec = newFakeExecClient(fc.isClosed)
 	fc.files = newFakeFileClient(fc.isClosed)
@@ -137,6 +141,9 @@ func (fc *Client) SandboxLogsWatch() v1.SandboxLogsWatchInterface {
 
 // Providers returns the provider sub-client.
 func (fc *Client) Providers() v1.ProviderInterface { return fc.providers }
+
+// Secrets returns the workspace secret sub-client.
+func (fc *Client) Secrets() v1.SecretInterface { return fc.secrets }
 
 // Services returns the service sub-client.
 func (fc *Client) Services() v1.ServiceInterface { return fc.services }
@@ -207,6 +214,15 @@ func (fc *Client) AddProvider(workspace string, p *types.Provider) {
 		return
 	}
 	fc.providerStore.Insert(workspace, p)
+}
+
+// AddSecret inserts secret metadata directly into the store. The secret is
+// deep-copied and its value is never retained by the fake client.
+func (fc *Client) AddSecret(workspace string, secret *types.Secret) {
+	if secret == nil {
+		return
+	}
+	fc.secretStore.Insert(workspace, secret)
 }
 
 // AddWorkspace inserts a workspace directly into the store without triggering

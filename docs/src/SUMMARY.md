@@ -18,6 +18,7 @@
 - [Sandbox Templates](api/sandbox-templates.md)
 - [Exec](api/exec.md)
 - [Providers](api/providers.md)
+- [Secrets](api/secrets.md)
 - [Profiles](api/profiles.md)
 - [Refresh](api/refresh.md)
 - [Services](api/services.md)

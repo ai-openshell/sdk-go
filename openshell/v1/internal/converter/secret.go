@@ -1,0 +1,72 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package converter
+
+import (
+	"github.com/ai-openshell/sdk-go/openshell/v1/types"
+	pb "github.com/ai-openshell/sdk-go/proto/openshellv1"
+)
+
+// SecretFromProto converts secret metadata into its SDK representation.
+func SecretFromProto(secret *pb.Secret) *types.Secret {
+	if secret == nil {
+		return nil
+	}
+
+	result := &types.Secret{
+		Description:     secret.GetDescription(),
+		ValueUpdateTime: TimeFromProto(secret.GetValueUpdateTime()),
+	}
+	if metadata := secret.GetMetadata(); metadata != nil {
+		result.ID = metadata.GetId()
+		result.Name = metadata.GetName()
+		result.CreatedAt = TimeFromProto(metadata.GetCreatedTime())
+		result.Labels = CopyStringMap(metadata.GetLabels())
+		result.Annotations = CopyStringMap(metadata.GetAnnotations())
+		result.ResourceVersion = metadata.GetResourceVersion()
+		result.Workspace = metadata.GetWorkspace()
+		result.DeletionTimestamp = TimePtrFromProto(metadata.GetDeletionTime())
+	}
+	if refreshUse := secret.GetRefreshUse(); refreshUse != nil {
+		result.RefreshUse = &types.SecretRefreshUse{
+			AllowedEndpoints: CopyStringSlice(refreshUse.GetAllowedEndpoints()),
+		}
+	}
+	return result
+}
+
+// SecretUpdateToProto converts a partial SDK secret update into its protobuf
+// representation. Workspace scope and name are populated by the client.
+func SecretUpdateToProto(update *types.SecretUpdate) *pb.UpdateSecretRequest {
+	if update == nil {
+		return nil
+	}
+
+	request := &pb.UpdateSecretRequest{
+		Value:                   copyStringPtr(update.Value),
+		Description:             copyStringPtr(update.Description),
+		ExpectedResourceVersion: copyUint64Ptr(update.ExpectedResourceVersion),
+		RequestId:               update.RequestID,
+	}
+	if update.Labels != nil {
+		request.Labels = &pb.SecretLabels{Labels: CopyStringMap(update.Labels)}
+	}
+	return request
+}
+
+func copyStringPtr(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	result := *value
+	return &result
+}
+
+func copyUint64Ptr(value *uint64) *uint64 {
+	if value == nil {
+		return nil
+	}
+	result := *value
+	return &result
+}

@@ -75,6 +75,11 @@ client.AddProvider("default", &types.Provider{
     Spec: types.ProviderSpec{Type: "docker"},
 })
 
+client.AddSecret("default", &types.Secret{
+    Name:            "provider-api-key",
+    ResourceVersion: 1,
+})
+
 client.AddWorkspace(&types.Workspace{Name: "staging"})
 client.AddMember("staging", &types.WorkspaceMember{
     PrincipalSubject: "subject-123",
@@ -95,6 +100,7 @@ additive concrete-client accessors such as `SandboxTemplates()`:
 | `Sandboxes()` | `SandboxInterface` | Full CRUD, Watch, WaitReady |
 | `SandboxTemplates()` | `SandboxTemplateInterface` | Full CRUD |
 | `Providers()` | `ProviderInterface` | Full CRUD, Ensure |
+| `Secrets()` | `SecretInterface` | Partial update with optimistic concurrency |
 | `Workspaces()` | `WorkspaceInterface` | Full CRUD, Members |
 | `Health()` | `HealthInterface` | Configurable result |
 | `Policy()` | `PolicyInterface` | List, GetStatus (draft ops return Unimplemented) |

@@ -14,6 +14,7 @@ for each resource domain and manages the underlying gRPC connection. The
 | `Sandboxes()` | `SandboxInterface` | Sandbox lifecycle management |
 | `SandboxTemplates()` | `SandboxTemplateInterface` | Reusable sandbox template management |
 | `Providers()` | `ProviderInterface` | Provider CRUD and idempotent ensure |
+| `Secrets()` | `SecretInterface` | Workspace secret updates |
 | `Services()` | `ServiceInterface` | Service exposure and management |
 | `ServiceRoutes()` | `ServiceDiscoveryInterface` | Installed route snapshots and watches (concrete client) |
 | `Exec()` | `ExecInterface` | Command execution (run, stream, interactive) |
