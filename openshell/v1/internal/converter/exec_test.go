@@ -132,6 +132,34 @@ func TestExecRequestToProto_NilOptions(t *testing.T) {
 	assert.Equal(t, []string{"echo", "hi"}, req.Command)
 	assert.Empty(t, req.Workdir)
 	assert.Nil(t, req.Environment)
+	assert.Nil(t, req.Stdin)
+}
+
+func TestExecRequestToProto_Stdin(t *testing.T) {
+	stdin := []byte("print('hi')\n")
+	req := ExecRequestToProto("sb-4", []string{"python3", "-"}, &v1.ExecOptions{Stdin: stdin})
+
+	require.NotNil(t, req)
+	assert.Equal(t, []byte("print('hi')\n"), req.Stdin)
+
+	// The request owns its copy, so later changes by the caller do not leak.
+	stdin[0] = 'X'
+	assert.Equal(t, []byte("print('hi')\n"), req.Stdin)
+}
+
+func TestExecRequestToProto_InteractiveIgnoresStdin(t *testing.T) {
+	opts := &v1.ExecOptions{
+		Env:   map[string]string{"TERM": "xterm"},
+		Stdin: []byte("echo hi\n"),
+	}
+	req := ExecInteractiveRequestToProto("sb-5", []string{"/bin/sh"}, 80, 24, opts)
+
+	require.NotNil(t, req)
+	assert.True(t, req.Tty)
+	assert.Nil(t, req.Stdin)
+	assert.Equal(t, map[string]string{"TERM": "xterm"}, req.Environment)
+	// The caller's options are left unchanged.
+	assert.Equal(t, []byte("echo hi\n"), opts.Stdin)
 }
 
 func TestExecRequestToProto_Interactive(t *testing.T) {

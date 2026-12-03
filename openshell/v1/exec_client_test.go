@@ -260,6 +260,44 @@ func TestExecRun_WithOptions(t *testing.T) {
 	assert.Equal(t, map[string]string{"FOO": "bar"}, mock.lastExecRequest.GetEnvironment())
 }
 
+func TestExecRun_WithStdin(t *testing.T) {
+	mock := newMockExecServer()
+	mock.execEvents = []*pb.ExecSandboxEvent{
+		{Payload: &pb.ExecSandboxEvent_Exit{Exit: &pb.ExecSandboxExit{ExitCode: 0}}},
+	}
+	client, cleanup := setupExecTest(t, mock)
+	defer cleanup()
+
+	opts := ExecOptions{Stdin: []byte("hello from stdin\n")}
+	_, err := client.Run(context.Background(), "default", "test-sandbox", []string{"cat"}, opts)
+	require.NoError(t, err)
+
+	mock.mu.Lock()
+	defer mock.mu.Unlock()
+	assert.Equal(t, []byte("hello from stdin\n"), mock.lastExecRequest.GetStdin())
+}
+
+func TestExecStream_WithStdin(t *testing.T) {
+	mock := newMockExecServer()
+	mock.execEvents = []*pb.ExecSandboxEvent{
+		{Payload: &pb.ExecSandboxEvent_Exit{Exit: &pb.ExecSandboxExit{ExitCode: 0}}},
+	}
+	client, cleanup := setupExecTest(t, mock)
+	defer cleanup()
+
+	opts := ExecOptions{Stdin: []byte("streamed input\n")}
+	stream, err := client.Stream(context.Background(), "default", "test-sandbox", []string{"cat"}, opts)
+	require.NoError(t, err)
+	defer func() { _ = stream.Close() }()
+
+	_, err = stream.Next()
+	require.ErrorIs(t, err, io.EOF)
+
+	mock.mu.Lock()
+	defer mock.mu.Unlock()
+	assert.Equal(t, []byte("streamed input\n"), mock.lastExecRequest.GetStdin())
+}
+
 func TestExecRun_NonZeroExit(t *testing.T) {
 	mock := newMockExecServer()
 	mock.execEvents = []*pb.ExecSandboxEvent{

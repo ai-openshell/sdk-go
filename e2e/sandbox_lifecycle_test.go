@@ -80,6 +80,22 @@ func TestSandboxCRUDAndExec(t *testing.T) {
 	require.Equal(t, 0, readResult.ExitCode)
 	require.Equal(t, "persisted\n", string(readResult.Stdout))
 	require.Empty(t, readResult.Stderr)
+
+	// The gateway writes ExecOptions.Stdin to the command and then closes
+	// stdin, so cat echoes the payload and exits.
+	stdinResult, err := client.Exec().Run(ctx, "default", name,
+		[]string{"cat"}, v1.ExecOptions{Stdin: []byte("from stdin\n")})
+	require.NoError(t, err)
+	require.Equal(t, 0, stdinResult.ExitCode)
+	require.Equal(t, "from stdin\n", string(stdinResult.Stdout))
+	require.Empty(t, stdinResult.Stderr)
+
+	// Without a payload the gateway still closes stdin, so cat sees EOF.
+	emptyStdinResult, err := client.Exec().Run(ctx, "default", name,
+		[]string{"cat"}, v1.ExecOptions{})
+	require.NoError(t, err)
+	require.Equal(t, 0, emptyStdinResult.ExitCode)
+	require.Empty(t, emptyStdinResult.Stdout)
 }
 
 func TestSandboxGetNonexistentNotFound(t *testing.T) {
