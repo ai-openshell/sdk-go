@@ -131,4 +131,10 @@ type ExecOptions struct {
 	// command. The zero value (false) preserves login-shell behavior. Set it
 	// for automation and managed checks that need predictable startup behavior.
 	NoLoginShell bool
+	// Stdin is sent to the command's standard input, which is then closed.
+	// When Stdin is nil or empty, the command's standard input is closed
+	// without data, so a command that reads it sees EOF immediately.
+	// Run and Stream use it. Interactive ignores it; write input to the
+	// session instead.
+	Stdin []byte
 }

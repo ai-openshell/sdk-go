@@ -46,12 +46,23 @@ func ExecRequestToProto(sandboxName string, command []string, opts *types.ExecOp
 		req.Workdir = opts.WorkDir
 		req.Environment = CopyStringMap(opts.Env)
 		req.NoLoginShell = opts.NoLoginShell
+		if len(opts.Stdin) > 0 {
+			req.Stdin = append([]byte(nil), opts.Stdin...)
+		}
 	}
 	return req
 }
 
 // ExecInteractiveRequestToProto builds a proto ExecSandboxRequest for Interactive mode.
 func ExecInteractiveRequestToProto(sandboxName string, command []string, cols, rows uint32, opts *types.ExecOptions) *pb.ExecSandboxRequest {
+	// Interactive sessions stream input through Write, so the start message
+	// carries no one-shot stdin payload. Drop it before converting to avoid
+	// copying a payload that is never sent.
+	if opts != nil && len(opts.Stdin) > 0 {
+		withoutStdin := *opts
+		withoutStdin.Stdin = nil
+		opts = &withoutStdin
+	}
 	req := ExecRequestToProto(sandboxName, command, opts)
 	req.Tty = true
 	req.Cols = cols
