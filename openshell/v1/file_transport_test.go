@@ -6,9 +6,11 @@ package v1
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -165,4 +167,73 @@ func TestWriteUploadTarSingleFile(t *testing.T) {
 	content, err := io.ReadAll(tr)
 	require.NoError(t, err)
 	assert.Equal(t, "# Skill\n", string(content))
+}
+
+func TestSafeTarTarget(t *testing.T) {
+	dest := t.TempDir()
+	tests := []struct {
+		name    string
+		wantErr bool
+	}{
+		{name: "skill.md"},
+		{name: "./skill.md"},
+		{name: "dir/skill.md"},
+		{name: "."},
+		{name: "../evil", wantErr: true},
+		{name: "a/../../evil", wantErr: true},
+		{name: "/etc/passwd", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			target, err := safeTarTarget(dest, tt.name)
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			rel, err := filepath.Rel(dest, target)
+			require.NoError(t, err)
+			assert.NotEqual(t, "..", rel)
+			assert.False(t, strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
+		})
+	}
+}
+
+func TestResolveLocalDownloadTarget(t *testing.T) {
+	dir := t.TempDir()
+	existingDir := filepath.Join(dir, "existing")
+	require.NoError(t, os.Mkdir(existingDir, 0o755))
+	existingFile := filepath.Join(dir, "file")
+	require.NoError(t, os.WriteFile(existingFile, []byte("x"), 0o644))
+
+	target, err := resolveLocalDownloadTarget(existingDir, "notes.txt")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(existingDir, "notes.txt"), target)
+
+	target, err = resolveLocalDownloadTarget(filepath.Join(dir, "new")+string(os.PathSeparator), "notes.txt")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "new", "notes.txt"), target)
+
+	target, err = resolveLocalDownloadTarget(existingFile, "notes.txt")
+	require.NoError(t, err)
+	assert.Equal(t, existingFile, target)
+
+	_, err = resolveLocalDownloadTarget("", "notes.txt")
+	require.Error(t, err)
+}
+
+func TestExtractSandboxTarRejectsSymlink(t *testing.T) {
+	var buf bytes.Buffer
+	writer := tar.NewWriter(&buf)
+	require.NoError(t, writer.WriteHeader(&tar.Header{
+		Name:     "link",
+		Typeflag: tar.TypeSymlink,
+		Linkname: "/etc/passwd",
+		Mode:     0o777,
+	}))
+	require.NoError(t, writer.Close())
+
+	err := extractSandboxTar(context.Background(), &buf, t.TempDir())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unsupported archive entry type")
 }

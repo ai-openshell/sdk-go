@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -49,9 +50,7 @@ const _ = uploadChunkBytes <= uploadWindowBytes-uploadAckIntervalBytes
 // file.
 type defaultSSHTransport struct{}
 
-func (*defaultSSHTransport) uploadAvailable() bool { return true }
-
-func (*defaultSSHTransport) downloadAvailable() bool { return false }
+func (*defaultSSHTransport) available() bool { return true }
 
 func (*defaultSSHTransport) upload(
 	ctx context.Context,
@@ -67,22 +66,11 @@ func (*defaultSSHTransport) upload(
 		return fmt.Errorf("local path is not a regular file: %s", localPath)
 	}
 
-	relay, err := sshIface.Tunnel(ctx, workspace, sandboxName, 22)
+	client, cleanup, err := connectSandboxSSH(ctx, sshIface, workspace, sandboxName, session, "upload")
 	if err != nil {
-		return fmt.Errorf("upload: open sandbox SSH relay: %w", err)
-	}
-	conn := newRelayConn(relay)
-	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stopCancel()
-
-	handshakeTimer := time.AfterFunc(uploadHandshakeTimeout, func() { _ = conn.Close() })
-	client, err := dialSandboxSSH(conn, session)
-	handshakeTimer.Stop()
-	if err != nil {
-		_ = conn.Close()
 		return err
 	}
-	defer func() { _ = client.Close() }()
+	defer cleanup()
 
 	dest, err := resolveUploadDestination(ctx, client, remotePath, filepath.Base(localPath))
 	if err != nil {
@@ -130,6 +118,276 @@ func (*defaultSSHTransport) upload(
 		return fmt.Errorf("sandbox acknowledged %d of %d upload bytes%s", final, sent, uploadDiagnostic(diagnostic))
 	}
 	return nil
+}
+
+const (
+	sandboxSourceFile      = "file"
+	sandboxSourceDirectory = "dir"
+)
+
+// resolveSandboxSourcePath discovers the sandbox workspace root in one probe
+// and resolves every symlink in sourcePath. A path that resolves outside the
+// workspace is refused before any archive command runs.
+func resolveSandboxSourcePath(ctx context.Context, client *ssh.Client, sourcePath string) (string, error) {
+	operand := sourcePath
+	if !path.IsAbs(operand) {
+		operand = "./" + operand
+	}
+	command := "pwd -P && if [ -e " + shellEscape(operand) + " ]; then realpath " + shellEscape(operand) + "; fi"
+	out, err := runSSHCommand(ctx, client, command)
+	if err != nil {
+		return "", fmt.Errorf("download: resolve sandbox path %q: %w", sourcePath, err)
+	}
+	lines := strings.Split(out, "\n")
+	if len(lines) > 2 {
+		return "", fmt.Errorf("download: unexpected response resolving sandbox path %q", sourcePath)
+	}
+	root := strings.TrimSuffix(lines[0], "\r")
+	if err := validateSandboxWorkspaceRoot(root); err != nil {
+		return "", err
+	}
+	resolved := ""
+	if len(lines) > 1 {
+		resolved = strings.TrimSuffix(lines[1], "\r")
+	}
+	if resolved == "" {
+		return "", fmt.Errorf("download: sandbox source path %q does not exist", sourcePath)
+	}
+	if !pathIsOrUnder(resolved, root) {
+		return "", fmt.Errorf("download: sandbox source path %q resolves to %q, outside the sandbox workspace %q", sourcePath, resolved, root)
+	}
+	return resolved, nil
+}
+
+func validateSandboxWorkspaceRoot(root string) error {
+	switch {
+	case root == "":
+		return errors.New("download: sandbox workspace root is empty")
+	case !path.IsAbs(root):
+		return fmt.Errorf("download: sandbox workspace root %q is not absolute", root)
+	case path.Clean(root) != root:
+		return fmt.Errorf("download: sandbox workspace root %q is not canonical", root)
+	case root == "/":
+		return errors.New("download: sandbox workspace resolved to the container root")
+	default:
+		return nil
+	}
+}
+
+func pathIsOrUnder(p, root string) bool {
+	p, root = path.Clean(p), path.Clean(root)
+	return p == root || strings.HasPrefix(p, root+"/")
+}
+
+func runSSHCommand(ctx context.Context, client *ssh.Client, command string) (string, error) {
+	sess, err := client.NewSession()
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = sess.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = sess.Close() })
+	defer stop()
+
+	out, err := sess.Output(command)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(strings.TrimSuffix(string(out), "\n"), "\r"), nil
+}
+
+func probeSandboxSourceKind(ctx context.Context, client *ssh.Client, resolved string) (string, error) {
+	command := "if [ -d " + shellEscape(resolved) +
+		" ]; then printf dir; elif [ -e " + shellEscape(resolved) +
+		" ]; then printf file; else printf missing; fi"
+	kind, err := runSSHCommand(ctx, client, command)
+	if err != nil {
+		return "", fmt.Errorf("download: probe source %q: %w", resolved, err)
+	}
+	switch kind {
+	case sandboxSourceFile, sandboxSourceDirectory:
+		return kind, nil
+	case "missing":
+		return "", fmt.Errorf("download: sandbox source path %q does not exist", resolved)
+	default:
+		return "", fmt.Errorf("download: unexpected source probe result %q", kind)
+	}
+}
+
+func downloadSandboxFile(ctx context.Context, client *ssh.Client, resolved, localPath string) error {
+	parent, basename := splitSandboxPath(resolved)
+	if basename == "" {
+		return fmt.Errorf("download: source path %q has no basename", resolved)
+	}
+	finalPath, err := resolveLocalDownloadTarget(localPath, basename)
+	if err != nil {
+		return err
+	}
+	stagingParent := filepath.Dir(finalPath)
+	if err := os.MkdirAll(stagingParent, 0o755); err != nil {
+		return fmt.Errorf("download: create local destination directory %q: %w", stagingParent, err)
+	}
+	staging, err := os.MkdirTemp(stagingParent, ".openshell-download-*")
+	if err != nil {
+		return fmt.Errorf("download: create staging directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(staging) }()
+
+	command := "tar cf - -C " + shellEscape(parent) + " -- " + shellEscape(basename)
+	if err := streamSandboxTar(ctx, client, command, staging); err != nil {
+		return err
+	}
+	staged := filepath.Join(staging, basename)
+	info, err := os.Lstat(staged)
+	if err != nil {
+		return fmt.Errorf("download: archive did not contain %q: %w", basename, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("download: archived entry %q is not a regular file", basename)
+	}
+	if existing, err := os.Lstat(finalPath); err == nil && existing.IsDir() {
+		return fmt.Errorf("download: cannot overwrite directory %q with a file", finalPath)
+	}
+	if err := os.MkdirAll(filepath.Dir(finalPath), 0o755); err != nil {
+		return fmt.Errorf("download: create local destination directory: %w", err)
+	}
+	if err := os.Rename(staged, finalPath); err != nil {
+		return fmt.Errorf("download: place file at %q: %w", finalPath, err)
+	}
+	return nil
+}
+
+func resolveLocalDownloadTarget(localPath, basename string) (string, error) {
+	if localPath == "" {
+		return "", errors.New("download: local path must not be empty")
+	}
+	if basename == "" {
+		return "", errors.New("download: source basename is empty")
+	}
+	info, err := os.Lstat(localPath)
+	trailingSeparator := strings.HasSuffix(localPath, "/") || strings.HasSuffix(localPath, string(os.PathSeparator))
+	if trailingSeparator || (err == nil && info.IsDir()) {
+		return filepath.Join(localPath, basename), nil
+	}
+	return localPath, nil
+}
+
+func downloadSandboxDirectory(ctx context.Context, client *ssh.Client, resolved, localPath string) error {
+	if localPath == "" {
+		return errors.New("download: local path must not be empty")
+	}
+	if info, err := os.Lstat(localPath); err == nil && !info.IsDir() {
+		return fmt.Errorf("download: cannot extract directory over non-directory %q", localPath)
+	}
+	if err := os.MkdirAll(localPath, 0o755); err != nil {
+		return fmt.Errorf("download: create local destination directory %q: %w", localPath, err)
+	}
+	command := "tar cf - -C " + shellEscape(resolved) + " ."
+	return streamSandboxTar(ctx, client, command, localPath)
+}
+
+func streamSandboxTar(ctx context.Context, client *ssh.Client, command, dest string) error {
+	sess, err := client.NewSession()
+	if err != nil {
+		return fmt.Errorf("download: open SSH session: %w", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	stdout, err := sess.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("download: open tar stdout: %w", err)
+	}
+	stderr, err := sess.StderrPipe()
+	if err != nil {
+		return fmt.Errorf("download: open tar stderr: %w", err)
+	}
+	stderrDone := make(chan string, 1)
+	go func() { stderrDone <- readLimitedString(stderr, uploadStderrMaxBytes) }()
+
+	stop := context.AfterFunc(ctx, func() { _ = sess.Close() })
+	defer stop()
+
+	if err := sess.Start(command); err != nil {
+		return fmt.Errorf("download: start tar: %w", err)
+	}
+	extractErr := extractSandboxTar(ctx, stdout, dest)
+	if extractErr != nil {
+		_ = sess.Close()
+		diagnostic := <-stderrDone
+		return fmt.Errorf("download: extract archive: %w%s", extractErr, uploadDiagnostic(diagnostic))
+	}
+	waitErr := sess.Wait()
+	diagnostic := <-stderrDone
+	if waitErr != nil {
+		return fmt.Errorf("sandbox download failed: %w%s", waitErr, uploadDiagnostic(diagnostic))
+	}
+	return nil
+}
+
+func extractSandboxTar(ctx context.Context, r io.Reader, dest string) error {
+	archive := tar.NewReader(r)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		header, err := archive.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		target, err := safeTarTarget(dest, header.Name)
+		if err != nil {
+			return err
+		}
+		mode := os.FileMode(header.Mode) & os.ModePerm
+		switch header.Typeflag {
+		case tar.TypeDir:
+			if mode == 0 {
+				mode = 0o755
+			}
+			if err := os.MkdirAll(target, mode); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if mode == 0 {
+				mode = 0o644
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			file, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.CopyN(file, archive, header.Size)
+			closeErr := file.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+		default:
+			return fmt.Errorf("download: unsupported archive entry type %d for %q", header.Typeflag, header.Name)
+		}
+	}
+}
+
+func safeTarTarget(dest, name string) (string, error) {
+	cleaned := path.Clean(strings.TrimPrefix(name, "./"))
+	if cleaned == "." {
+		return dest, nil
+	}
+	if path.IsAbs(cleaned) || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return "", fmt.Errorf("download: archive entry escapes destination: %q", name)
+	}
+	target := filepath.Join(dest, filepath.FromSlash(cleaned))
+	rel, err := filepath.Rel(dest, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("download: archive entry escapes destination: %q", name)
+	}
+	return target, nil
 }
 
 // uploadChannel is the raw SSH session channel carrying the upload subsystem.
@@ -200,12 +458,61 @@ func (u *uploadChannel) waitExit(ctx context.Context) error {
 }
 
 func (*defaultSSHTransport) download(
-	_ context.Context,
-	_ *pb.CreateSshSessionResponse,
-	_ SSHInterface,
-	_, _, _, _ string,
+	ctx context.Context,
+	session *pb.CreateSshSessionResponse,
+	sshIface SSHInterface,
+	workspace, sandboxName, remotePath, localPath string,
 ) error {
-	return fmt.Errorf("download: %w", ErrTransportNotAvailable)
+	client, cleanup, err := connectSandboxSSH(ctx, sshIface, workspace, sandboxName, session, "download")
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	resolved, err := resolveSandboxSourcePath(ctx, client, remotePath)
+	if err != nil {
+		return err
+	}
+	kind, err := probeSandboxSourceKind(ctx, client, resolved)
+	if err != nil {
+		return err
+	}
+	switch kind {
+	case sandboxSourceFile:
+		return downloadSandboxFile(ctx, client, resolved, localPath)
+	case sandboxSourceDirectory:
+		return downloadSandboxDirectory(ctx, client, resolved, localPath)
+	default:
+		return fmt.Errorf("download: unexpected source kind %q", kind)
+	}
+}
+
+func connectSandboxSSH(
+	ctx context.Context,
+	sshIface SSHInterface,
+	workspace, sandboxName string,
+	session *pb.CreateSshSessionResponse,
+	operation string,
+) (*ssh.Client, func(), error) {
+	relay, err := sshIface.Tunnel(ctx, workspace, sandboxName, 22)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: open sandbox SSH relay: %w", operation, err)
+	}
+	conn := newRelayConn(relay)
+	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	handshakeTimer := time.AfterFunc(uploadHandshakeTimeout, func() { _ = conn.Close() })
+	client, err := dialSandboxSSH(conn, session)
+	handshakeTimer.Stop()
+	if err != nil {
+		stopCancel()
+		_ = conn.Close()
+		return nil, nil, fmt.Errorf("%s: %w", operation, err)
+	}
+	cleanup := func() {
+		stopCancel()
+		_ = client.Close()
+	}
+	return client, cleanup, nil
 }
 
 // relayConn adapts the gateway's raw SSH relay stream to net.Conn for the SSH
@@ -243,7 +550,7 @@ func (a relayAddr) String() string  { return string(a) }
 func dialSandboxSSH(conn net.Conn, session *pb.CreateSshSessionResponse) (*ssh.Client, error) {
 	fingerprint := session.GetHostKeyFingerprint()
 	if fingerprint == "" {
-		return nil, errors.New("upload: the gateway returned no sandbox host key fingerprint; refusing an unverified SSH connection")
+		return nil, errors.New("the gateway returned no sandbox host key fingerprint; refusing an unverified SSH connection")
 	}
 	config := &ssh.ClientConfig{
 		User: "sandbox",
@@ -256,7 +563,7 @@ func dialSandboxSSH(conn net.Conn, session *pb.CreateSshSessionResponse) (*ssh.C
 	}
 	c, chans, reqs, err := ssh.NewClientConn(conn, "sandbox:22", config)
 	if err != nil {
-		return nil, fmt.Errorf("upload: SSH handshake with the sandbox: %w", err)
+		return nil, fmt.Errorf("SSH handshake with the sandbox: %w", err)
 	}
 	return ssh.NewClient(c, chans, reqs), nil
 }

@@ -5,7 +5,6 @@ package v1
 
 import (
 	"context"
-	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -23,8 +22,7 @@ import (
 
 type availableSSHTransport struct{}
 
-func (availableSSHTransport) uploadAvailable() bool   { return true }
-func (availableSSHTransport) downloadAvailable() bool { return true }
+func (availableSSHTransport) available() bool { return true }
 func (availableSSHTransport) upload(context.Context, *pb.CreateSshSessionResponse, SSHInterface, string, string, string, string) error {
 	return nil
 }
@@ -114,20 +112,14 @@ func TestFileUpload(t *testing.T) {
 	assert.Equal(t, 1, mock.createCallCount)
 }
 
-func TestFileTransfer_DefaultTransportReportsItsDirections(t *testing.T) {
+func TestFileTransfer_DefaultTransportIsAvailable(t *testing.T) {
 	mock := newMockFileServer()
 	client, cleanup := setupFileTest(t, mock)
 	defer cleanup()
 	transport := &defaultSSHTransport{}
 	client.transport = transport
 
-	assert.True(t, transport.uploadAvailable())
-	assert.False(t, transport.downloadAvailable())
-
-	err := client.Download(context.Background(), "default", "sandbox", "/remote/file", "/local/file")
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, ErrTransportNotAvailable))
-	assert.Equal(t, 0, mock.createCallCount)
+	assert.True(t, transport.available())
 }
 
 func TestFileUpload_CreateSessionError(t *testing.T) {

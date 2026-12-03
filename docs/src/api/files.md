@@ -2,8 +2,8 @@
 
 Accessor: `client.Files()`
 
-`FileInterface` uses the gateway's sandbox SSH relay. **Upload is implemented**;
-**download is not yet implemented** and returns `v1.ErrTransportNotAvailable`.
+`FileInterface` transfers files over the gateway's sandbox SSH relay. Both
+`Upload` and `Download` are implemented.
 
 Both operations resolve the sandbox and create a short-lived SSH session. The
 SDK verifies the sandbox host key against the fingerprint the gateway returns
@@ -39,14 +39,34 @@ reject the subsystem request with an upgrade error; the file is not sent.
 
 ## Download
 
-`Download` still returns `v1.ErrTransportNotAvailable`; it does not contact the
-gateway:
+`Download` resolves the sandbox source path under the sandbox workspace, then
+streams a tar archive from the sandbox and extracts it into a local staging
+directory before placing it.
 
 ```go
-err := client.Files().Download(ctx, "default", "sandbox-123", "/app/output.log", "./output.log")
-if errors.Is(err, v1.ErrTransportNotAvailable) {
-    // Use `openshell sandbox download` or another transfer mechanism.
+err := client.Files().Download(ctx, "default", "sandbox-123", "/sandbox/.claude/skills", "./skills")
+if err != nil {
+    log.Fatal(err)
 }
 ```
+
+Behavior:
+
+- The source path may be relative to the sandbox workspace or absolute. The SDK
+  resolves it with `realpath` and refuses a path that resolves outside the
+  workspace, including through a symlink.
+- A regular file follows `cp` semantics: if the local path ends in `/` or is an
+  existing directory, the file lands at `<local>/<source-basename>`; otherwise
+  the local path is the exact file to write.
+- A directory's contents are extracted into the local destination, which is
+  created if needed. An existing non-directory destination is refused.
+- The tar extraction accepts regular files and directories. Symlinks, hard links
+  and other special entries are refused rather than written to the host.
+
+## Errors
+
+`ErrTransportNotAvailable` is still returned by a build with no file transport;
+the bundled default transport implements both directions. Transfer failures
+retain the supervisor's exit status and stderr diagnostic.
 
 See also: [Error Handling](../error-handling.md), [Testing](../testing.md)

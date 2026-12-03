@@ -6,6 +6,7 @@ package v1
 import (
 	"archive/tar"
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -36,6 +37,7 @@ type uploadTestServer struct {
 	dest        string
 	probeKind   string
 	plans       chan uploadPlan
+	execCommand func(command string, channel ssh.Channel) error
 }
 
 func startUploadTestServer(t *testing.T, dest, probeKind string) *uploadTestServer {
@@ -107,8 +109,17 @@ func (s *uploadTestServer) handleChannel(channel ssh.Channel, requests <-chan *s
 			var payload struct{ Command string }
 			_ = ssh.Unmarshal(request.Payload, &payload)
 			_ = request.Reply(true, nil)
-			_, _ = channel.Write([]byte(s.probeKind))
-			_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+			status := uint32(0)
+			var err error
+			if s.execCommand != nil {
+				err = s.execCommand(payload.Command, channel)
+			} else {
+				_, err = channel.Write([]byte(s.probeKind))
+			}
+			if err != nil {
+				status = 1
+			}
+			_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
 			return
 		default:
 			_ = request.Reply(false, nil)
@@ -271,4 +282,114 @@ func TestUploadTransportRejectsHostKeyMismatch(t *testing.T) {
 	)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "does not match")
+}
+
+func TestDownloadTransportFile(t *testing.T) {
+	root := "/sandbox"
+	resolved := "/sandbox/work/notes.txt"
+	archive := makeTestTar(t, []testTarEntry{
+		{name: "notes.txt", mode: 0o644, typeflag: tar.TypeReg, content: "hello\n"},
+	})
+	server := startUploadTestServer(t, t.TempDir(), uploadKindMissing)
+	server.execCommand = downloadExecHandler(root, resolved, sandboxSourceFile, archive)
+
+	local := filepath.Join(t.TempDir(), "out.txt")
+	transport := &defaultSSHTransport{}
+	err := transport.download(
+		context.Background(),
+		&pb.CreateSshSessionResponse{HostKeyFingerprint: server.fingerprint},
+		uploadTunnel{addr: server.addr},
+		"default", "sandbox", resolved, local,
+	)
+	require.NoError(t, err)
+
+	got, err := os.ReadFile(local)
+	require.NoError(t, err)
+	assert.Equal(t, "hello\n", string(got))
+}
+
+func TestDownloadTransportDirectory(t *testing.T) {
+	root := "/sandbox"
+	resolved := "/sandbox/work/skills"
+	archive := makeTestTar(t, []testTarEntry{
+		{name: "./", mode: 0o755, typeflag: tar.TypeDir},
+		{name: "./skill.md", mode: 0o644, typeflag: tar.TypeReg, content: "# Skill\n"},
+	})
+	server := startUploadTestServer(t, t.TempDir(), uploadKindMissing)
+	server.execCommand = downloadExecHandler(root, resolved, sandboxSourceDirectory, archive)
+
+	local := filepath.Join(t.TempDir(), "skills")
+	transport := &defaultSSHTransport{}
+	err := transport.download(
+		context.Background(),
+		&pb.CreateSshSessionResponse{HostKeyFingerprint: server.fingerprint},
+		uploadTunnel{addr: server.addr},
+		"default", "sandbox", resolved, local,
+	)
+	require.NoError(t, err)
+
+	got, err := os.ReadFile(filepath.Join(local, "skill.md"))
+	require.NoError(t, err)
+	assert.Equal(t, "# Skill\n", string(got))
+}
+
+func TestDownloadTransportRefusesWorkspaceEscape(t *testing.T) {
+	server := startUploadTestServer(t, t.TempDir(), uploadKindMissing)
+	server.execCommand = downloadExecHandler("/sandbox", "/etc/passwd", sandboxSourceFile, nil)
+
+	transport := &defaultSSHTransport{}
+	err := transport.download(
+		context.Background(),
+		&pb.CreateSshSessionResponse{HostKeyFingerprint: server.fingerprint},
+		uploadTunnel{addr: server.addr},
+		"default", "sandbox", "/sandbox/../../etc/passwd", filepath.Join(t.TempDir(), "passwd"),
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "outside the sandbox workspace")
+}
+
+func downloadExecHandler(root, resolved, kind string, archive []byte) func(string, ssh.Channel) error {
+	return func(command string, channel ssh.Channel) error {
+		switch {
+		case strings.HasPrefix(command, "pwd -P && if [ -e "):
+			_, err := fmt.Fprintf(channel, "%s\n%s\n", root, resolved)
+			return err
+		case strings.HasPrefix(command, "if [ -d "):
+			_, err := io.WriteString(channel, kind)
+			return err
+		case strings.HasPrefix(command, "tar cf -"):
+			_, err := channel.Write(archive)
+			return err
+		default:
+			return fmt.Errorf("unexpected command %q", command)
+		}
+	}
+}
+
+type testTarEntry struct {
+	name     string
+	mode     int64
+	typeflag byte
+	content  string
+}
+
+func makeTestTar(t *testing.T, entries []testTarEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	writer := tar.NewWriter(&buf)
+	for _, entry := range entries {
+		header := &tar.Header{
+			Name:     entry.name,
+			Mode:     entry.mode,
+			Size:     int64(len(entry.content)),
+			Typeflag: entry.typeflag,
+		}
+		require.NoError(t, writer.WriteHeader(header))
+		if entry.content != "" {
+			_, err := writer.Write([]byte(entry.content))
+			require.NoError(t, err)
+		}
+	}
+	require.NoError(t, writer.Close())
+	return buf.Bytes()
 }

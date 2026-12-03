@@ -22,11 +22,8 @@ type fileClient struct {
 }
 
 // sshTransport carries file bytes over the gateway's sandbox SSH relay.
-// Upload and download report capability separately: a transport may implement
-// one direction before the other.
 type sshTransport interface {
-	uploadAvailable() bool
-	downloadAvailable() bool
+	available() bool
 	upload(ctx context.Context, session *pb.CreateSshSessionResponse, ssh SSHInterface, workspace, sandboxName, localPath, remotePath string) error
 	download(ctx context.Context, session *pb.CreateSshSessionResponse, ssh SSHInterface, workspace, sandboxName, remotePath, localPath string) error
 }
@@ -41,7 +38,7 @@ func newFileClient(conn grpc.ClientConnInterface, sandboxes SandboxInterface) *f
 }
 
 func (f *fileClient) Upload(ctx context.Context, workspace, sandboxName string, localPath string, remotePath string) error {
-	if !f.transport.uploadAvailable() {
+	if !f.transport.available() {
 		return fmt.Errorf("upload: %w", ErrTransportNotAvailable)
 	}
 	if sandboxName == "" {
@@ -49,6 +46,9 @@ func (f *fileClient) Upload(ctx context.Context, workspace, sandboxName string, 
 	}
 	if remotePath == "" {
 		return &StatusError{Code: ErrorInvalidArgument, Message: "remote path must not be empty"}
+	}
+	if localPath == "" {
+		return &StatusError{Code: ErrorInvalidArgument, Message: "local path must not be empty"}
 	}
 	if _, err := f.sandboxes.Get(ctx, workspace, sandboxName); err != nil {
 		return err
@@ -82,7 +82,7 @@ func (f *fileClient) Upload(ctx context.Context, workspace, sandboxName string, 
 }
 
 func (f *fileClient) Download(ctx context.Context, workspace, sandboxName string, remotePath string, localPath string) error {
-	if !f.transport.downloadAvailable() {
+	if !f.transport.available() {
 		return fmt.Errorf("download: %w", ErrTransportNotAvailable)
 	}
 	if sandboxName == "" {
@@ -90,6 +90,9 @@ func (f *fileClient) Download(ctx context.Context, workspace, sandboxName string
 	}
 	if remotePath == "" {
 		return &StatusError{Code: ErrorInvalidArgument, Message: "remote path must not be empty"}
+	}
+	if localPath == "" {
+		return &StatusError{Code: ErrorInvalidArgument, Message: "local path must not be empty"}
 	}
 	if _, err := f.sandboxes.Get(ctx, workspace, sandboxName); err != nil {
 		return err
