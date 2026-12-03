@@ -17,25 +17,31 @@ import (
 type fileClient struct {
 	client    pb.OpenShellClient
 	sandboxes SandboxInterface
+	ssh       SSHInterface
 	transport sshTransport
 }
 
+// sshTransport carries file bytes over the gateway's sandbox SSH relay.
+// Upload and download report capability separately: a transport may implement
+// one direction before the other.
 type sshTransport interface {
-	available() bool
-	upload(ctx context.Context, session *pb.CreateSshSessionResponse, localPath, remotePath string) error
-	download(ctx context.Context, session *pb.CreateSshSessionResponse, remotePath, localPath string) error
+	uploadAvailable() bool
+	downloadAvailable() bool
+	upload(ctx context.Context, session *pb.CreateSshSessionResponse, ssh SSHInterface, workspace, sandboxName, localPath, remotePath string) error
+	download(ctx context.Context, session *pb.CreateSshSessionResponse, ssh SSHInterface, workspace, sandboxName, remotePath, localPath string) error
 }
 
 func newFileClient(conn grpc.ClientConnInterface, sandboxes SandboxInterface) *fileClient {
 	return &fileClient{
 		client:    pb.NewOpenShellClient(conn),
 		sandboxes: sandboxes,
+		ssh:       newSSHClient(conn, sandboxes),
 		transport: &defaultSSHTransport{},
 	}
 }
 
 func (f *fileClient) Upload(ctx context.Context, workspace, sandboxName string, localPath string, remotePath string) error {
-	if !f.transport.available() {
+	if !f.transport.uploadAvailable() {
 		return fmt.Errorf("upload: %w", ErrTransportNotAvailable)
 	}
 	if sandboxName == "" {
@@ -72,11 +78,11 @@ func (f *fileClient) Upload(ctx context.Context, workspace, sandboxName string, 
 		})
 	}()
 
-	return f.transport.upload(ctx, session, localPath, remotePath)
+	return f.transport.upload(ctx, session, f.ssh, workspace, sandboxName, localPath, remotePath)
 }
 
 func (f *fileClient) Download(ctx context.Context, workspace, sandboxName string, remotePath string, localPath string) error {
-	if !f.transport.available() {
+	if !f.transport.downloadAvailable() {
 		return fmt.Errorf("download: %w", ErrTransportNotAvailable)
 	}
 	if sandboxName == "" {
@@ -105,19 +111,5 @@ func (f *fileClient) Download(ctx context.Context, workspace, sandboxName string
 		})
 	}()
 
-	return f.transport.download(ctx, session, remotePath, localPath)
-}
-
-type defaultSSHTransport struct{}
-
-func (t *defaultSSHTransport) available() bool { return false }
-
-func (t *defaultSSHTransport) upload(_ context.Context, session *pb.CreateSshSessionResponse, localPath, remotePath string) error {
-	return fmt.Errorf("SSH transport to %s:%d not implemented (local: %s -> remote: %s)",
-		session.GetGatewayHost(), session.GetGatewayPort(), localPath, remotePath)
-}
-
-func (t *defaultSSHTransport) download(_ context.Context, session *pb.CreateSshSessionResponse, remotePath, localPath string) error {
-	return fmt.Errorf("SSH transport to %s:%d not implemented (remote: %s -> local: %s)",
-		session.GetGatewayHost(), session.GetGatewayPort(), remotePath, localPath)
+	return f.transport.download(ctx, session, f.ssh, workspace, sandboxName, remotePath, localPath)
 }

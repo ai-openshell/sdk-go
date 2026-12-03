@@ -1,0 +1,613 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package v1
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	pb "github.com/ai-openshell/sdk-go/proto/openshellv1"
+)
+
+// The supervisor's upload subsystem. The client sends one JSON plan line, the
+// raw tar archive, then EOF. The supervisor returns big-endian uint64 totals
+// of archive bytes accepted by extraction; the first total, zero, means
+// extraction started. Extraction output is stderr, and the SSH exit status is
+// the result. The constants mirror openshell-core's upload module.
+const (
+	uploadSubsystem        = "openshell-upload-v1"
+	uploadWindowBytes      = 1 << 20
+	uploadAckIntervalBytes = 256 << 10
+	uploadChunkBytes       = 64 << 10
+	uploadPlanMaxBytes     = 16 << 10
+	uploadStderrMaxBytes   = 16 << 10
+	uploadHandshakeTimeout = 30 * time.Second
+)
+
+// A chunk must fit in the window even when no new credit has arrived, so a
+// drained extractor always returns enough credit for the next chunk.
+const _ = uploadChunkBytes <= uploadWindowBytes-uploadAckIntervalBytes
+
+// defaultSSHTransport carries files over the gateway's sandbox SSH relay.
+// Upload uses the supervisor's openshell-upload-v1 subsystem. Download is not
+// implemented yet, so it reports unavailable instead of returning a partial
+// file.
+type defaultSSHTransport struct{}
+
+func (*defaultSSHTransport) uploadAvailable() bool { return true }
+
+func (*defaultSSHTransport) downloadAvailable() bool { return false }
+
+func (*defaultSSHTransport) upload(
+	ctx context.Context,
+	session *pb.CreateSshSessionResponse,
+	sshIface SSHInterface,
+	workspace, sandboxName, localPath, remotePath string,
+) error {
+	info, err := os.Stat(localPath)
+	if err != nil {
+		return fmt.Errorf("local file error: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("local path is not a regular file: %s", localPath)
+	}
+
+	relay, err := sshIface.Tunnel(ctx, workspace, sandboxName, 22)
+	if err != nil {
+		return fmt.Errorf("upload: open sandbox SSH relay: %w", err)
+	}
+	conn := newRelayConn(relay)
+	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopCancel()
+
+	handshakeTimer := time.AfterFunc(uploadHandshakeTimeout, func() { _ = conn.Close() })
+	client, err := dialSandboxSSH(conn, session)
+	handshakeTimer.Stop()
+	if err != nil {
+		_ = conn.Close()
+		return err
+	}
+	defer func() { _ = client.Close() }()
+
+	dest, err := resolveUploadDestination(ctx, client, remotePath, filepath.Base(localPath))
+	if err != nil {
+		return err
+	}
+	plan, err := encodeUploadPlan(dest)
+	if err != nil {
+		return err
+	}
+
+	upload, err := openUploadSubsystem(client)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = upload.channel.Close() }()
+
+	stderrDone := make(chan string, 1)
+	go func() { stderrDone <- readLimitedString(upload.channel.Stderr(), uploadStderrMaxBytes) }()
+	acks := newUploadAcks(upload.channel)
+
+	if _, err := upload.channel.Write(plan); err != nil {
+		return fmt.Errorf("upload: write plan: %w", err)
+	}
+	if err := acks.waitStarted(ctx); err != nil {
+		return fmt.Errorf("upload: wait for extraction: %w", err)
+	}
+
+	sent, err := streamUploadArchive(ctx, upload.channel, acks, localPath, dest.tarName, info)
+	if err != nil {
+		return err
+	}
+	if err := upload.channel.CloseWrite(); err != nil {
+		return fmt.Errorf("upload: close archive stream: %w", err)
+	}
+	exitErr := upload.waitExit(ctx)
+	diagnostic := <-stderrDone
+	final, ackErr := acks.waitFinished(ctx)
+	if exitErr != nil {
+		return fmt.Errorf("sandbox upload failed: %w%s", exitErr, uploadDiagnostic(diagnostic))
+	}
+	if ackErr != nil {
+		return fmt.Errorf("upload: %w%s", ackErr, uploadDiagnostic(diagnostic))
+	}
+	if final != sent {
+		return fmt.Errorf("sandbox acknowledged %d of %d upload bytes%s", final, sent, uploadDiagnostic(diagnostic))
+	}
+	return nil
+}
+
+// uploadChannel is the raw SSH session channel carrying the upload subsystem.
+// A session-level *ssh.Session cannot be waited on after RequestSubsystem, so
+// the channel is opened directly to read the supervisor's exit status.
+type uploadChannel struct {
+	channel  ssh.Channel
+	requests <-chan *ssh.Request
+}
+
+func openUploadSubsystem(client *ssh.Client) (*uploadChannel, error) {
+	channel, requests, err := client.OpenChannel("session", nil)
+	if err != nil {
+		return nil, fmt.Errorf("upload: open SSH session: %w", err)
+	}
+	ok, err := channel.SendRequest("subsystem", true, ssh.Marshal(struct{ Subsystem string }{uploadSubsystem}))
+	if err != nil {
+		_ = channel.Close()
+		return nil, fmt.Errorf("upload: request %s subsystem: %w", uploadSubsystem, err)
+	}
+	if !ok {
+		_ = channel.Close()
+		return nil, fmt.Errorf("upload: sandbox rejected the %s subsystem (upgrade the sandbox supervisor)", uploadSubsystem)
+	}
+	return &uploadChannel{channel: channel, requests: requests}, nil
+}
+
+func (u *uploadChannel) waitExit(ctx context.Context) error {
+	var status uint32
+	var exitSignal string
+	var haveStatus bool
+	for {
+		select {
+		case request, ok := <-u.requests:
+			if !ok {
+				switch {
+				case exitSignal != "":
+					return fmt.Errorf("terminated by signal %s", exitSignal)
+				case !haveStatus:
+					return errors.New("sandbox closed the upload channel without an exit status")
+				case status != 0:
+					return fmt.Errorf("exit status %d", status)
+				default:
+					return nil
+				}
+			}
+			switch request.Type {
+			case "exit-status":
+				var payload struct{ Status uint32 }
+				_ = ssh.Unmarshal(request.Payload, &payload)
+				status, haveStatus = payload.Status, true
+			case "exit-signal":
+				var payload struct {
+					Signal       string
+					CoreDumped   bool
+					ErrorMessage string
+					Lang         string
+				}
+				_ = ssh.Unmarshal(request.Payload, &payload)
+				exitSignal = payload.Signal
+			default:
+				_ = request.Reply(false, nil)
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (*defaultSSHTransport) download(
+	_ context.Context,
+	_ *pb.CreateSshSessionResponse,
+	_ SSHInterface,
+	_, _, _, _ string,
+) error {
+	return fmt.Errorf("download: %w", ErrTransportNotAvailable)
+}
+
+// relayConn adapts the gateway's raw SSH relay stream to net.Conn for the SSH
+// handshake. Deadlines are no-ops; the caller's context closes the stream.
+type relayConn struct {
+	io.ReadWriteCloser
+	closeOnce sync.Once
+}
+
+func newRelayConn(r io.ReadWriteCloser) *relayConn {
+	return &relayConn{ReadWriteCloser: r}
+}
+
+func (c *relayConn) Close() error {
+	var err error
+	c.closeOnce.Do(func() { err = c.ReadWriteCloser.Close() })
+	return err
+}
+
+func (c *relayConn) LocalAddr() net.Addr  { return relayAddr("local") }
+func (c *relayConn) RemoteAddr() net.Addr { return relayAddr("sandbox") }
+
+func (c *relayConn) SetDeadline(time.Time) error      { return nil }
+func (c *relayConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *relayConn) SetWriteDeadline(time.Time) error { return nil }
+
+type relayAddr string
+
+func (a relayAddr) Network() string { return "openshell" }
+func (a relayAddr) String() string  { return string(a) }
+
+// dialSandboxSSH runs the SSH handshake over the gateway relay. The supervisor
+// accepts the "none" method after the relay token authorized the tunnel; the
+// host key is checked against the fingerprint the gateway returned.
+func dialSandboxSSH(conn net.Conn, session *pb.CreateSshSessionResponse) (*ssh.Client, error) {
+	fingerprint := session.GetHostKeyFingerprint()
+	if fingerprint == "" {
+		return nil, errors.New("upload: the gateway returned no sandbox host key fingerprint; refusing an unverified SSH connection")
+	}
+	config := &ssh.ClientConfig{
+		User: "sandbox",
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			if got := ssh.FingerprintSHA256(key); got != fingerprint {
+				return fmt.Errorf("sandbox SSH host key %s does not match the gateway fingerprint %s", got, fingerprint)
+			}
+			return nil
+		},
+	}
+	c, chans, reqs, err := ssh.NewClientConn(conn, "sandbox:22", config)
+	if err != nil {
+		return nil, fmt.Errorf("upload: SSH handshake with the sandbox: %w", err)
+	}
+	return ssh.NewClient(c, chans, reqs), nil
+}
+
+// uploadDestination is where the archive is extracted, the entry name inside
+// it, and the destination type observed before extraction.
+type uploadDestination struct {
+	directory string
+	tarName   string
+	expected  *uploadExpectedDestination
+}
+
+type uploadPlan struct {
+	DestinationDirectory string                     `json:"destination_directory"`
+	ExpectedDestination  *uploadExpectedDestination `json:"expected_destination"`
+}
+
+type uploadExpectedDestination struct {
+	Path string `json:"path"`
+	Kind string `json:"kind"`
+}
+
+const (
+	uploadKindDirectory = "directory"
+	uploadKindFile      = "file"
+	uploadKindMissing   = "missing"
+)
+
+func resolveUploadDestination(ctx context.Context, client *ssh.Client, remotePath, sourceName string) (uploadDestination, error) {
+	return resolveUploadDestinationWithProbe(remotePath, sourceName, func(path string) (string, error) {
+		return probeUploadDestination(ctx, client, path)
+	})
+}
+
+func resolveUploadDestinationWithProbe(remotePath, sourceName string, probe func(string) (string, error)) (uploadDestination, error) {
+	if remotePath == "" {
+		return uploadDestination{}, errors.New("upload: remote path must not be empty")
+	}
+	if strings.HasSuffix(remotePath, "/") {
+		return uploadDestination{directory: remotePath, tarName: sourceName}, nil
+	}
+	dir, base := splitSandboxPath(remotePath)
+	// A top-level path is an existing directory, matching the CLI's
+	// /name heuristic. No probe is needed.
+	if dir == "/" {
+		return uploadDestination{directory: remotePath, tarName: sourceName}, nil
+	}
+	kind, err := probe(remotePath)
+	if err != nil {
+		return uploadDestination{}, err
+	}
+	if kind == uploadKindDirectory {
+		return uploadDestination{
+			directory: remotePath,
+			tarName:   sourceName,
+			expected:  &uploadExpectedDestination{Path: remotePath, Kind: kind},
+		}, nil
+	}
+	return uploadDestination{
+		directory: dir,
+		tarName:   base,
+		expected:  &uploadExpectedDestination{Path: remotePath, Kind: kind},
+	}, nil
+}
+
+func probeUploadDestination(ctx context.Context, client *ssh.Client, remotePath string) (string, error) {
+	sess, err := client.NewSession()
+	if err != nil {
+		return "", fmt.Errorf("upload: open destination probe session: %w", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	stop := context.AfterFunc(ctx, func() { _ = sess.Close() })
+	defer stop()
+
+	out, err := sess.Output(buildUploadDestinationProbe(remotePath))
+	if err != nil {
+		return "", fmt.Errorf("upload: probe destination %q: %w", remotePath, err)
+	}
+	kind := string(out)
+	switch kind {
+	case uploadKindDirectory, uploadKindFile, uploadKindMissing:
+		return kind, nil
+	default:
+		return "", fmt.Errorf("upload: unexpected destination probe result %q", kind)
+	}
+}
+
+// buildUploadDestinationProbe mirrors openshell-core's probe. It checks every
+// existing parent before treating a failed existence check as absence, and
+// prints directory, file, or missing.
+func buildUploadDestinationProbe(remotePath string) string {
+	parent, _ := splitSandboxPath(remotePath)
+	return uploadDestinationKindScript + "\nupload_destination_kind " + shellEscape(remotePath) + " " + shellEscape(parent)
+}
+
+const uploadDestinationKindScript = `upload_destination_kind() {
+    upload_path=$1
+    upload_parent=$2
+    while :; do
+        if [ -d "$upload_parent" ]; then
+            if [ ! -x "$upload_parent" ]; then
+                printf 'cannot inspect upload destination parent: %s\n' "$upload_parent" >&2
+                return 1
+            fi
+        elif [ -e "$upload_parent" ] || [ -L "$upload_parent" ]; then
+            printf 'upload destination parent is not a directory: %s\n' "$upload_parent" >&2
+            return 1
+        fi
+        case "$upload_parent" in
+            /|.) break ;;
+            */*) upload_parent=${upload_parent%/*}; [ -n "$upload_parent" ] || upload_parent=/ ;;
+            *) upload_parent=. ;;
+        esac
+    done
+    if [ -d "$upload_path" ]; then
+        printf directory
+    elif [ -e "$upload_path" ] || [ -L "$upload_path" ]; then
+        printf file
+    else
+        printf missing
+    fi
+}`
+
+func splitSandboxPath(p string) (string, string) {
+	i := strings.LastIndex(p, "/")
+	switch {
+	case i < 0:
+		return ".", p
+	case i == 0:
+		return "/", p[1:]
+	default:
+		return p[:i], p[i+1:]
+	}
+}
+
+func shellEscape(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func encodeUploadPlan(dest uploadDestination) ([]byte, error) {
+	if dest.directory == "" || strings.ContainsRune(dest.directory, '\x00') {
+		return nil, errors.New("upload: invalid destination directory")
+	}
+	if dest.expected != nil && (dest.expected.Path == "" || strings.ContainsRune(dest.expected.Path, '\x00')) {
+		return nil, errors.New("upload: invalid expected destination")
+	}
+	line, err := json.Marshal(uploadPlan{
+		DestinationDirectory: dest.directory,
+		ExpectedDestination:  dest.expected,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("upload: encode plan: %w", err)
+	}
+	if len(line) > uploadPlanMaxBytes {
+		return nil, errors.New("upload: plan exceeds the supervisor limit")
+	}
+	return append(line, '\n'), nil
+}
+
+// streamUploadArchive streams a single-file tar archive while respecting the
+// supervisor's credit window. The tar builder runs in a goroutine so a large
+// file never sits in memory.
+func streamUploadArchive(ctx context.Context, w io.Writer, acks *uploadAcks, localPath, name string, info os.FileInfo) (int64, error) {
+	pr, pw := io.Pipe()
+	tarErr := make(chan error, 1)
+	go func() {
+		err := writeUploadTar(pw, localPath, name, info)
+		_ = pw.CloseWithError(err)
+		tarErr <- err
+	}()
+
+	var sent int64
+	buf := make([]byte, uploadChunkBytes)
+	for {
+		n, readErr := pr.Read(buf)
+		if n > 0 {
+			if err := acks.waitWindow(ctx, sent, n); err != nil {
+				_ = pr.CloseWithError(err)
+				return sent, fmt.Errorf("upload: wait for archive credit: %w", err)
+			}
+			if _, err := w.Write(buf[:n]); err != nil {
+				_ = pr.CloseWithError(err)
+				return sent, fmt.Errorf("upload: write archive: %w", err)
+			}
+			sent += int64(n)
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return sent, fmt.Errorf("upload: read archive: %w", readErr)
+		}
+	}
+	if err := <-tarErr; err != nil {
+		return sent, fmt.Errorf("upload: build archive: %w", err)
+	}
+	return sent, nil
+}
+
+func writeUploadTar(w io.Writer, localPath, name string, info os.FileInfo) error {
+	if name == "" || name == "." || name == "/" || strings.ContainsAny(name, `/\`) {
+		return fmt.Errorf("invalid archive entry name %q", name)
+	}
+	tw := tar.NewWriter(w)
+	header, err := tar.FileInfoHeader(info, "")
+	if err != nil {
+		return err
+	}
+	header.Name = name
+	header.Typeflag = tar.TypeReg
+	header.Format = tar.FormatPAX
+	if err := tw.WriteHeader(header); err != nil {
+		return err
+	}
+	f, err := os.Open(localPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := io.Copy(tw, f); err != nil {
+		return err
+	}
+	return tw.Close()
+}
+
+// uploadAcks tracks the supervisor's extraction totals. The first total is
+// zero and means extraction started; later totals grant more window.
+type uploadAcks struct {
+	mu      sync.Mutex
+	acked   int64
+	started bool
+	done    bool
+	err     error
+	updated chan struct{}
+}
+
+func newUploadAcks(r io.Reader) *uploadAcks {
+	a := &uploadAcks{updated: make(chan struct{}, 1)}
+	go a.read(r)
+	return a
+}
+
+func (a *uploadAcks) signal() {
+	select {
+	case a.updated <- struct{}{}:
+	default:
+	}
+}
+
+func (a *uploadAcks) read(r io.Reader) {
+	var buf [8]byte
+	for {
+		_, err := io.ReadFull(r, buf[:])
+		a.mu.Lock()
+		switch {
+		case err == nil:
+			a.acked = int64(binary.BigEndian.Uint64(buf[:]))
+			a.started = true
+		case errors.Is(err, io.EOF) && a.started:
+			a.done = true
+		case errors.Is(err, io.EOF):
+			a.err = errors.New("upload: supervisor closed the acknowledgement stream before extraction started")
+			a.done = true
+		default:
+			a.err = fmt.Errorf("upload: read acknowledgement: %w", err)
+			a.done = true
+		}
+		finished := a.done
+		a.mu.Unlock()
+		a.signal()
+		if finished {
+			return
+		}
+	}
+}
+
+func (a *uploadAcks) waitStarted(ctx context.Context) error {
+	return a.wait(ctx, func() bool { return a.started })
+}
+
+func (a *uploadAcks) waitWindow(ctx context.Context, sent int64, n int) error {
+	return a.wait(ctx, func() bool {
+		return sent+int64(n)-a.acked <= uploadWindowBytes
+	})
+}
+
+func (a *uploadAcks) wait(ctx context.Context, ready func() bool) error {
+	for {
+		a.mu.Lock()
+		ok, err, done := ready(), a.err, a.done
+		a.mu.Unlock()
+		if ok {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if done {
+			return io.ErrUnexpectedEOF
+		}
+		select {
+		case <-a.updated:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (a *uploadAcks) waitFinished(ctx context.Context) (int64, error) {
+	for {
+		a.mu.Lock()
+		if a.done {
+			acked, err := a.acked, a.err
+			a.mu.Unlock()
+			return acked, err
+		}
+		a.mu.Unlock()
+		select {
+		case <-a.updated:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+}
+
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if room := b.max - b.buf.Len(); room > 0 {
+		if len(p) > room {
+			p = p[:room]
+		}
+		_, _ = b.buf.Write(p)
+	}
+	return len(p), nil
+}
+
+func readLimitedString(r io.Reader, limit int) string {
+	var b limitedBuffer
+	b.max = limit
+	_, _ = io.Copy(&b, r)
+	return strings.TrimSpace(b.buf.String())
+}
+
+func uploadDiagnostic(stderr string) string {
+	if stderr == "" {
+		return ""
+	}
+	return ": " + stderr
+}
