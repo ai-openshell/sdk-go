@@ -21125,8 +21125,7 @@ func (x *SupervisorServiceAdvertisement) GetServiceDomain() string {
 	return ""
 }
 
-// One explicit active workspace is required. Omitted and all-workspaces
-// selectors are rejected; discovery-only machine grants are separate work.
+// Select one workspace, or all active workspaces with an explicit platform grant.
 type GetServiceRouteSnapshotRequest struct {
 	state          protoimpl.MessageState         `protogen:"open.v1"`
 	WorkspaceScope *datamodelv1.WorkspaceSelector `protobuf:"bytes,1,opt,name=workspace_scope,json=workspaceScope,proto3" json:"workspace_scope,omitempty"`
