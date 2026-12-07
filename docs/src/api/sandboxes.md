@@ -53,6 +53,72 @@ sb, err := client.CreateSandboxFromTemplate(ctx,
 
 See [Sandbox Templates](sandbox-templates.md) for template CRUD.
 
+## Driver Config
+
+`SandboxTemplate.DriverConfig` carries settings that belong to one compute
+driver rather than to the portable API. It is a driver-keyed envelope: the
+top-level key names the driver (`kubernetes`, `docker`, `podman`, `vm`) and the
+gateway forwards only the block matching the active driver. Blocks for other
+drivers are ignored, so one spec can carry config for several deployments.
+
+The nested schema is owned and validated by the driver, not by this SDK. Treat
+the driver's reference documentation as the source of truth for field names,
+and note that nested keys are still experimental and may change between core
+releases.
+
+For example, the Kubernetes driver can mount a pre-created
+`PersistentVolumeClaim` into the agent container at a `subPath`:
+
+```go
+sb, err := client.Sandboxes().Create(ctx, "default", "my-sandbox", &v1.SandboxSpec{
+    Template: &v1.SandboxTemplate{
+        Image: "nvcr.io/nvidia/openshell:latest",
+        DriverConfig: map[string]any{
+            "kubernetes": map[string]any{
+                "volumes": []any{
+                    map[string]any{
+                        "name": "user-data",
+                        "persistent_volume_claim": map[string]any{
+                            "claim_name": "pvc-user-data-123",
+                            "read_only":  false,
+                        },
+                    },
+                },
+                "containers": map[string]any{
+                    "agent": map[string]any{
+                        "volume_mounts": []any{
+                            map[string]any{
+                                "name":       "user-data",
+                                "mount_path": "/projects",
+                                "sub_path":   "team-a/projects",
+                                "read_only":  false,
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    },
+})
+```
+
+Build the envelope from `map[string]any` and `[]any`. Protobuf `Struct`
+conversion accepts those, but rejects typed containers such as
+`[]map[string]any`, which fails with
+`InvalidArgument: template driver config: proto: invalid type`. Both
+`Sandboxes().Create` and `SandboxTemplates().Create` report conversion failures
+rather than dropping unrepresentable values.
+
+Driver config is create-time only; changing it requires a new sandbox. A
+mistyped driver key is not an error, because non-matching blocks are ignored by
+design — a sandbox created with a typo e.g. `kubernets` simply has no driver config
+applied.
+
+Drivers may also require the deployment to opt in before accepting any driver
+config, and may require referenced platform objects to carry approval labels.
+Those are operator-side settings; a rejected request surfaces as
+`FailedPrecondition`.
+
 ## Get
 
 Retrieves a sandbox by name.
