@@ -64,6 +64,8 @@ func (s *sandboxClient) WatchLogs(ctx context.Context, workspace, name string, o
 	var cfg WatchLogsOptions
 	if len(opts) > 0 {
 		cfg = opts[0]
+		// Keep the subscription's filter independent of the caller's slice.
+		cfg.LogSources = converter.CopyStringSlice(cfg.LogSources)
 	}
 	if !cfg.FollowLogs && !cfg.FollowEvents {
 		cfg.FollowLogs = true
@@ -107,7 +109,7 @@ func (s *sandboxClient) runWatchLogs(ctx context.Context, w *watcher[*WatchLogEv
 			FollowEvents:      cfg.FollowEvents,
 			LogTailLines:      cfg.LogTailLines,
 			EventTail:         cfg.EventTail,
-			LogSources:        converter.CopyStringSlice(cfg.LogSources),
+			LogSources:        cfg.LogSources,
 			LogMinLevel:       cfg.LogMinLevel,
 			ResumeAfterCursor: cursor,
 		}
