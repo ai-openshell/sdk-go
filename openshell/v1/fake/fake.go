@@ -27,6 +27,7 @@ type Client struct {
 	templateCreate v1.SandboxTemplateCreateInterface
 	suspendResume  v1.SandboxSuspendResumeInterface
 	logsWatch      v1.SandboxLogsWatchInterface
+	sandboxUpdates v1.SandboxUpdatesInterface
 	templates      v1.SandboxTemplateInterface
 	providers      v1.ProviderInterface
 	services       v1.ServiceInterface
@@ -88,6 +89,7 @@ func NewClient(opts ...ClientOption) *Client {
 	fc.templateCreate = sandboxes
 	fc.suspendResume = sandboxes
 	fc.logsWatch = sandboxes
+	fc.sandboxUpdates = &fakeSandboxUpdatesClient{closedFunc: fc.isClosed}
 	fc.templates = newFakeSandboxTemplateClient(fc.templateStore, fc.isClosed)
 	fc.providers = newFakeProviderClient(fc.providerStore, fc.isClosed)
 	fc.services = newFakeServiceClient(fc.isClosed)
@@ -134,6 +136,9 @@ func (fc *Client) SandboxSuspendResume() v1.SandboxSuspendResumeInterface {
 func (fc *Client) SandboxLogsWatch() v1.SandboxLogsWatchInterface {
 	return fc.logsWatch
 }
+
+// SandboxUpdates returns the fake stopped-sandbox update sub-client.
+func (fc *Client) SandboxUpdates() v1.SandboxUpdatesInterface { return fc.sandboxUpdates }
 
 // Providers returns the provider sub-client.
 func (fc *Client) Providers() v1.ProviderInterface { return fc.providers }
