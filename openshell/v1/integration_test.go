@@ -57,7 +57,8 @@ func TestIntegration_SandboxExecSmoke(t *testing.T) {
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cleanupCancel()
-		require.NoError(t, client.Sandboxes().Delete(cleanupCtx, "default", name))
+		_, err := client.Sandboxes().Delete(cleanupCtx, "default", name)
+		require.NoError(t, err)
 	})
 
 	_, err = client.Sandboxes().WaitReady(ctx, "default", name)
