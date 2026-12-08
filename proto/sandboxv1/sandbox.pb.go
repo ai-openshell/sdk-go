@@ -2592,8 +2592,8 @@ func (x *GetSandboxConfigResponse) GetServiceRoutes() []*SandboxServiceRoute {
 	return nil
 }
 
-// Gateway-declared service installed by a supervisor; this does not grant
-// access to arbitrary workload ports or assert application health.
+// Experimental: gateway-declared service installed by a supervisor; this does
+// not grant access to arbitrary workload ports or assert application health.
 type SandboxServiceRoute struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	EndpointId        string                 `protobuf:"bytes,1,opt,name=endpoint_id,json=endpointId,proto3" json:"endpoint_id,omitempty"`

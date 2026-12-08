@@ -75,6 +75,7 @@ const (
 	OpenShell_UpdateSecret_FullMethodName                  = "/openshell.v1.OpenShell/UpdateSecret"
 	OpenShell_DeleteSecret_FullMethodName                  = "/openshell.v1.OpenShell/DeleteSecret"
 	OpenShell_RevealSecret_FullMethodName                  = "/openshell.v1.OpenShell/RevealSecret"
+	OpenShell_SetSecretRefreshUse_FullMethodName           = "/openshell.v1.OpenShell/SetSecretRefreshUse"
 	OpenShell_GetSandboxConfig_FullMethodName              = "/openshell.v1.OpenShell/GetSandboxConfig"
 	OpenShell_GetGatewayConfig_FullMethodName              = "/openshell.v1.OpenShell/GetGatewayConfig"
 	OpenShell_UpdateConfig_FullMethodName                  = "/openshell.v1.OpenShell/UpdateConfig"
@@ -256,6 +257,11 @@ type OpenShellClient interface {
 	// Disabled unless the gateway sets enable_secret_reveal. Only directly
 	// authenticated mTLS operators may call this method. Every call is audited.
 	RevealSecret(ctx context.Context, in *RevealSecretRequest, opts ...grpc.CallOption) (*RevealSecretResponse, error)
+	// Replace a workspace secret's allowed token endpoints without reading or
+	// rewriting its value. Disabled unless the gateway sets
+	// enable_secret_endpoint_updates. Only directly authenticated mTLS operators
+	// may call this method. Every call is audited.
+	SetSecretRefreshUse(ctx context.Context, in *SetSecretRefreshUseRequest, opts ...grpc.CallOption) (*SecretResponse, error)
 	// Get sandbox settings by id (called by users, and by supervisors at startup
 	// and in their poll loop). A supervisor whose session pushes configuration
 	// receives later updates over ConnectSupervisor and stops polling.
@@ -935,6 +941,16 @@ func (c *openShellClient) RevealSecret(ctx context.Context, in *RevealSecretRequ
 	return out, nil
 }
 
+func (c *openShellClient) SetSecretRefreshUse(ctx context.Context, in *SetSecretRefreshUseRequest, opts ...grpc.CallOption) (*SecretResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SecretResponse)
+	err := c.cc.Invoke(ctx, OpenShell_SetSecretRefreshUse_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *openShellClient) GetSandboxConfig(ctx context.Context, in *sandboxv1.GetSandboxConfigRequest, opts ...grpc.CallOption) (*sandboxv1.GetSandboxConfigResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(sandboxv1.GetSandboxConfigResponse)
@@ -1513,6 +1529,11 @@ type OpenShellServer interface {
 	// Disabled unless the gateway sets enable_secret_reveal. Only directly
 	// authenticated mTLS operators may call this method. Every call is audited.
 	RevealSecret(context.Context, *RevealSecretRequest) (*RevealSecretResponse, error)
+	// Replace a workspace secret's allowed token endpoints without reading or
+	// rewriting its value. Disabled unless the gateway sets
+	// enable_secret_endpoint_updates. Only directly authenticated mTLS operators
+	// may call this method. Every call is audited.
+	SetSecretRefreshUse(context.Context, *SetSecretRefreshUseRequest) (*SecretResponse, error)
 	// Get sandbox settings by id (called by users, and by supervisors at startup
 	// and in their poll loop). A supervisor whose session pushes configuration
 	// receives later updates over ConnectSupervisor and stops polling.
@@ -1812,6 +1833,9 @@ func (UnimplementedOpenShellServer) DeleteSecret(context.Context, *DeleteSecretR
 }
 func (UnimplementedOpenShellServer) RevealSecret(context.Context, *RevealSecretRequest) (*RevealSecretResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method RevealSecret not implemented")
+}
+func (UnimplementedOpenShellServer) SetSecretRefreshUse(context.Context, *SetSecretRefreshUseRequest) (*SecretResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetSecretRefreshUse not implemented")
 }
 func (UnimplementedOpenShellServer) GetSandboxConfig(context.Context, *sandboxv1.GetSandboxConfigRequest) (*sandboxv1.GetSandboxConfigResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetSandboxConfig not implemented")
@@ -2867,6 +2891,24 @@ func _OpenShell_RevealSecret_Handler(srv interface{}, ctx context.Context, dec f
 	return interceptor(ctx, in, info, handler)
 }
 
+func _OpenShell_SetSecretRefreshUse_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetSecretRefreshUseRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(OpenShellServer).SetSecretRefreshUse(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: OpenShell_SetSecretRefreshUse_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(OpenShellServer).SetSecretRefreshUse(ctx, req.(*SetSecretRefreshUseRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _OpenShell_GetSandboxConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(sandboxv1.GetSandboxConfigRequest)
 	if err := dec(in); err != nil {
@@ -3776,6 +3818,10 @@ var OpenShell_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _OpenShell_RevealSecret_Handler,
 		},
 		{
+			MethodName: "SetSecretRefreshUse",
+			Handler:    _OpenShell_SetSecretRefreshUse_Handler,
+		},
+		{
 			MethodName: "GetSandboxConfig",
 			Handler:    _OpenShell_GetSandboxConfig_Handler,
 		},
@@ -3983,9 +4029,11 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// Application ingress consumers discover routes independently of sandbox management.
+// Experimental: application ingress consumers discover routes independently of sandbox
+// management. The installation-report contract requires coordinated gateway,
+// supervisor, and discovery-consumer upgrades; mixed lease/report versions are unsupported.
 type ServiceDiscoveryClient interface {
-	// Read installed, unexpired application routes in one explicit workspace.
+	// Read installed application routes; expires_at is a consumer refresh hint.
 	GetServiceRouteSnapshot(ctx context.Context, in *GetServiceRouteSnapshotRequest, opts ...grpc.CallOption) (*GetServiceRouteSnapshotResponse, error)
 	// Full replacement views; reauthorize during the bounded watch lifetime.
 	WatchServiceRoutes(ctx context.Context, in *WatchServiceRoutesRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[WatchServiceRoutesResponse], error)
@@ -4032,9 +4080,11 @@ type ServiceDiscovery_WatchServiceRoutesClient = grpc.ServerStreamingClient[Watc
 // All implementations must embed UnimplementedServiceDiscoveryServer
 // for forward compatibility.
 //
-// Application ingress consumers discover routes independently of sandbox management.
+// Experimental: application ingress consumers discover routes independently of sandbox
+// management. The installation-report contract requires coordinated gateway,
+// supervisor, and discovery-consumer upgrades; mixed lease/report versions are unsupported.
 type ServiceDiscoveryServer interface {
-	// Read installed, unexpired application routes in one explicit workspace.
+	// Read installed application routes; expires_at is a consumer refresh hint.
 	GetServiceRouteSnapshot(context.Context, *GetServiceRouteSnapshotRequest) (*GetServiceRouteSnapshotResponse, error)
 	// Full replacement views; reauthorize during the bounded watch lifetime.
 	WatchServiceRoutes(*WatchServiceRoutesRequest, grpc.ServerStreamingServer[WatchServiceRoutesResponse]) error
