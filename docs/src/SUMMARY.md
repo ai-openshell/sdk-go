@@ -22,6 +22,7 @@
 - [Refresh](api/refresh.md)
 - [Services](api/services.md)
 - [Service discovery](api/service-discovery.md)
+- [Secrets](api/secrets.md)
 - [Files](api/files.md)
 - [Health](api/health.md)
 - [SSH](api/ssh.md)

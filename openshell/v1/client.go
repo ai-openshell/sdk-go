@@ -59,6 +59,7 @@ type Client struct {
 	logsWatch      SandboxLogsWatchInterface
 	templates      SandboxTemplateInterface
 	providers      ProviderInterface
+	secrets        SecretInterface
 	services       ServiceInterface
 	serviceRoutes  ServiceDiscoveryInterface
 	exec           ExecInterface
@@ -113,6 +114,7 @@ func NewClient(cfg Config) (*Client, error) {
 	c.logsWatch = sandboxes
 	c.templates = newSandboxTemplateClient(conn)
 	c.providers = newProviderClient(conn)
+	c.secrets = newSecretClient(conn)
 	c.services = newServiceClient(conn)
 	c.serviceRoutes = newServiceDiscoveryClient(conn)
 	c.exec = newExecClient(conn, c.sandboxes)
@@ -147,6 +149,9 @@ func (c *Client) SandboxLogsWatch() SandboxLogsWatchInterface { return c.logsWat
 
 // Providers returns the provider sub-client.
 func (c *Client) Providers() ProviderInterface { return c.providers }
+
+// Secrets returns the workspace secret sub-client.
+func (c *Client) Secrets() SecretInterface { return c.secrets }
 
 // Services returns the service sub-client.
 func (c *Client) Services() ServiceInterface { return c.services }

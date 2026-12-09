@@ -160,6 +160,7 @@ var safeReadMethods = map[string]bool{
 	pb.OpenShell_ListServices_FullMethodName:             true,
 	pb.OpenShell_GetProvider_FullMethodName:              true,
 	pb.OpenShell_ListProviders_FullMethodName:            true,
+	pb.OpenShell_ListSecrets_FullMethodName:              true,
 	pb.OpenShell_GetProviderRefreshStatus_FullMethodName: true,
 	pb.OpenShell_GetGatewayConfig_FullMethodName:         true,
 	pb.OpenShell_GetSandboxPolicyStatus_FullMethodName:   true,
