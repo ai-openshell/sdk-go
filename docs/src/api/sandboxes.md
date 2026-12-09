@@ -119,6 +119,53 @@ config, and may require referenced platform objects to carry approval labels.
 Those are operator-side settings; a rejected request surfaces as
 `FailedPrecondition`.
 
+## Stage a local rootfs tar archive
+
+`client.SandboxRootfsTarStaging().BeginRootfsTarStaging` allocates a slot on
+the gateway for an active, named workspace. The RPC requires a bearer token
+with `sandbox:write` and at least the workspace `user` role. The active
+compute driver must support rootfs tar staging.
+
+Pass the archive's base file name and size in bytes.
+
+```go
+slot, err := client.SandboxRootfsTarStaging().BeginRootfsTarStaging(
+    ctx, workspace, archiveName, archiveSize,
+)
+if err != nil {
+    return err
+}
+```
+
+The caller must share the gateway's filesystem and have permission to write to
+`slot.UploadPath`, an absolute path on the gateway host. Write the archive
+there before `slot.ExpiresAt` and respect `slot.MaxBytes`. A zero
+`MaxBytes` means the driver imposes no archive size limit. The RPC allocates
+the slot, and the caller writes the archive separately.
+
+After writing the archive, use `Sandboxes().Create` in the same workspace
+with the same caller identity. Put the opaque, single-use token under
+`rootfs_tar_staging_token` in the active driver's config. This example uses
+the VM driver.
+
+```go
+_, err = client.Sandboxes().Create(ctx, workspace, sandboxName, &v1.SandboxSpec{
+    Template: &v1.SandboxTemplate{
+        DriverConfig: map[string]any{
+            "vm": map[string]any{
+                "rootfs_tar_staging_token": slot.StagingToken,
+            },
+        },
+    },
+})
+if err != nil {
+    return err
+}
+```
+
+The SDK's configured retries skip staging allocation. A request that times out
+can still have allocated a slot, so a new call can allocate another one.
+
 ## Get
 
 Retrieves a sandbox by name.
