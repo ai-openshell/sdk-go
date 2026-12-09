@@ -435,6 +435,16 @@ func TestConverterCoversAllProtoFields_Secret(t *testing.T) {
 	assertAllFieldsCovered(t, (&pb.Secret{}).ProtoReflect().Descriptor(), handled, nil)
 }
 
+func TestConverterCoversAllProtoFields_ListSecretsRequest(t *testing.T) {
+	handled := fieldSet{
+		"workspace_scope": true,
+		"page_size":       true,
+		"page_token":      true,
+		"label_selector":  true,
+	}
+	assertAllFieldsCovered(t, (&pb.ListSecretsRequest{}).ProtoReflect().Descriptor(), handled, nil)
+}
+
 func TestConverterCoversAllProtoFields_UpdateSecretRequest(t *testing.T) {
 	handled := fieldSet{
 		"workspace_scope":           true,

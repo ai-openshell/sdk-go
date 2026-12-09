@@ -101,7 +101,7 @@ additive concrete-client accessors such as `SandboxTemplates()`:
 | `SandboxUpdates()` | `SandboxUpdatesInterface` | [Returns Unimplemented](sandbox-updates.md) |
 | `SandboxTemplates()` | `SandboxTemplateInterface` | Full CRUD |
 | `Providers()` | `ProviderInterface` | Full CRUD, Ensure |
-| `Secrets()` | `SecretInterface` | Partial update with optimistic concurrency |
+| `Secrets()` | `SecretInterface` | Filtered metadata listing and partial updates with optimistic concurrency |
 | `Workspaces()` | `WorkspaceInterface` | Full CRUD, Members |
 | `Health()` | `HealthInterface` | Configurable result |
 | `Policy()` | `PolicyInterface` | List, GetStatus (draft ops return Unimplemented) |

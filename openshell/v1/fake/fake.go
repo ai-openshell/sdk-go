@@ -227,7 +227,9 @@ func (fc *Client) AddSecret(workspace string, secret *types.Secret) {
 	if secret == nil {
 		return
 	}
-	fc.secretStore.Insert(workspace, secret)
+	scoped := *secret
+	scoped.Workspace = workspace
+	fc.secretStore.Insert(workspace, &scoped)
 }
 
 // AddWorkspace inserts a workspace directly into the store without triggering

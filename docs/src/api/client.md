@@ -15,7 +15,7 @@ for each resource domain and manages the underlying gRPC connection. The
 | `SandboxUpdates()` | `SandboxUpdatesInterface` | [Update stopped sandboxes](sandbox-updates.md) (concrete client) |
 | `SandboxTemplates()` | `SandboxTemplateInterface` | Reusable sandbox template management |
 | `Providers()` | `ProviderInterface` | Provider CRUD and idempotent ensure |
-| `Secrets()` | `SecretInterface` | Workspace secret updates |
+| `Secrets()` | `SecretInterface` | Workspace secret metadata listing and updates |
 | `Services()` | `ServiceInterface` | Service exposure and management |
 | `ServiceRoutes()` | `ServiceDiscoveryInterface` | Installed route snapshots and watches (concrete client) |
 | `Exec()` | `ExecInterface` | Command execution (run, stream, interactive) |
@@ -106,6 +106,7 @@ Only original gRPC `Unavailable` responses from these safe unary reads retry:
 | Sandboxes | `GetSandbox`, `ListSandboxes`, `GetSandboxTemplate`, `ListSandboxTemplates`, `ListSandboxProviders` |
 | Services | `GetService`, `ListServices` |
 | Providers | `GetProvider`, `ListProviders`, `GetProviderRefreshStatus` |
+| Secrets | `ListSecrets` |
 | Policy | `GetSandboxPolicyStatus`, `ListSandboxPolicies`, `GetSandboxLogs`, `GetDraftPolicy`, `GetDraftHistory` |
 | Workspaces | `GetWorkspace`, `ListWorkspaces`, `ListWorkspaceMembers` |
 

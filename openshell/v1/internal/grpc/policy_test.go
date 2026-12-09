@@ -122,6 +122,7 @@ var expectedSafeReads = map[string]bool{
 	"/openshell.v1.OpenShell/ListServices":             true,
 	"/openshell.v1.OpenShell/GetProvider":              true,
 	"/openshell.v1.OpenShell/ListProviders":            true,
+	"/openshell.v1.OpenShell/ListSecrets":              true,
 	"/openshell.v1.OpenShell/GetProviderRefreshStatus": true,
 	"/openshell.v1.OpenShell/GetGatewayConfig":         true,
 	"/openshell.v1.OpenShell/GetSandboxPolicyStatus":   true,

@@ -18,7 +18,11 @@ type SecretRefreshUse = types.SecretRefreshUse
 // SecretUpdate describes a partial secret update.
 type SecretUpdate = types.SecretUpdate
 
-// SecretInterface defines operations for updating workspace secrets.
+// SecretInterface defines operations for listing and updating workspace secrets.
 type SecretInterface interface {
+	// List returns a lazy pager for a named workspace. AllWorkspaces is invalid.
+	List(workspace string, opts ...ListOptions) (*Pager[*Secret], error)
+	// ListAll collects all remaining pages of metadata for a named workspace.
+	ListAll(ctx context.Context, workspace string, opts ...ListOptions) ([]*Secret, error)
 	Update(ctx context.Context, workspace, name string, update *SecretUpdate) (*Secret, error)
 }
