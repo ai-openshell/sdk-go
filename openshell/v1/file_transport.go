@@ -45,9 +45,8 @@ const (
 const _ = uploadChunkBytes <= uploadWindowBytes-uploadAckIntervalBytes
 
 // defaultSSHTransport carries files over the gateway's sandbox SSH relay.
-// Upload uses the supervisor's openshell-upload-v1 subsystem. Download is not
-// implemented yet, so it reports unavailable instead of returning a partial
-// file.
+// Upload uses the supervisor's openshell-upload-v1 subsystem; download streams
+// a tar archive over a plain SSH exec session.
 type defaultSSHTransport struct{}
 
 func (*defaultSSHTransport) available() bool { return true }
