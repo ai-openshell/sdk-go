@@ -417,7 +417,8 @@ func TestExecInteractive(t *testing.T) {
 	client, cleanup := setupExecTest(t, mock)
 	defer cleanup()
 
-	session, err := client.Interactive(context.Background(), "default", "test-sandbox", []string{"/bin/bash"}, 80, 24)
+	session, err := client.Interactive(context.Background(), "default", "test-sandbox",
+		[]string{"/bin/bash"}, 80, 24, ExecOptions{Stdin: []byte{}})
 	require.NoError(t, err)
 	require.NotNil(t, session)
 	defer func() { _ = session.Close() }()
@@ -757,6 +758,19 @@ func TestExecInteractive_ResolutionError(t *testing.T) {
 	_, err := client.Interactive(context.Background(), "default", "nonexistent", []string{"/bin/sh"}, 80, 24)
 	require.Error(t, err)
 	assert.True(t, IsNotFound(err))
+}
+
+func TestExecInteractive_RejectsStdinBeforeResolvingSandbox(t *testing.T) {
+	resolver := &stubSandboxResolver{
+		getErr: &StatusError{Code: ErrorNotFound, Message: "sandbox not found"},
+	}
+	client := newExecClient(stubConn(t), resolver)
+
+	session, err := client.Interactive(context.Background(), "default", "nonexistent",
+		[]string{"/bin/sh"}, 80, 24, ExecOptions{Stdin: []byte("echo hi\n")})
+	require.Error(t, err)
+	assert.True(t, IsInvalidArgument(err), "got %v", err)
+	assert.Nil(t, session)
 }
 
 func TestExecRun_EmptySandboxName(t *testing.T) {

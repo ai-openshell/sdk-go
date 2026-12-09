@@ -91,13 +91,16 @@ func (e *execClient) Interactive(ctx context.Context, workspace, sandboxName str
 	if sandboxName == "" {
 		return nil, &StatusError{Code: ErrorInvalidArgument, Message: "sandbox name must not be empty"}
 	}
-	owner, err := sandboxOwner(ctx, e.sandboxes, workspace, sandboxName)
-	if err != nil {
-		return nil, err
-	}
 	var opt *ExecOptions
 	if len(opts) > 0 {
 		opt = &opts[0]
+		if len(opt.Stdin) > 0 {
+			return nil, &StatusError{Code: ErrorInvalidArgument, Message: "Interactive does not accept ExecOptions.Stdin. Send input with the session's Write method"}
+		}
+	}
+	owner, err := sandboxOwner(ctx, e.sandboxes, workspace, sandboxName)
+	if err != nil {
+		return nil, err
 	}
 
 	startReq := converter.ExecInteractiveRequestToProto(sandboxName, command, cols, rows, opt)

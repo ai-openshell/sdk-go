@@ -149,15 +149,21 @@ func TestExecRequestToProto_Stdin(t *testing.T) {
 
 func TestExecRequestToProto_InteractiveIgnoresStdin(t *testing.T) {
 	opts := &v1.ExecOptions{
-		Env:   map[string]string{"TERM": "xterm"},
-		Stdin: []byte("echo hi\n"),
+		Env:          map[string]string{"TERM": "xterm"},
+		WorkDir:      "/root",
+		NoLoginShell: true,
+		Stdin:        []byte("echo hi\n"),
 	}
 	req := ExecInteractiveRequestToProto("sb-5", []string{"/bin/sh"}, 80, 24, opts)
 
 	require.NotNil(t, req)
 	assert.True(t, req.Tty)
+	assert.Equal(t, uint32(80), req.Cols)
+	assert.Equal(t, uint32(24), req.Rows)
 	assert.Nil(t, req.Stdin)
 	assert.Equal(t, map[string]string{"TERM": "xterm"}, req.Environment)
+	assert.Equal(t, "/root", req.Workdir)
+	assert.True(t, req.NoLoginShell)
 	// The caller's options are left unchanged.
 	assert.Equal(t, []byte("echo hi\n"), opts.Stdin)
 }

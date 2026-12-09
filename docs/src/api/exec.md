@@ -32,12 +32,12 @@ The SDK collects all streamed events, assembles stdout/stderr, and returns a sin
 
 ### Standard input
 
-Set `ExecOptions.Stdin` to send data to the command's standard input. The
-gateway writes the payload and then closes stdin, so the command reads it to
-EOF. When `Stdin` is nil or empty, the gateway closes stdin without data. This
-passes larger inputs, such as a script, without putting them on the command
-line. `Run` and `Stream` support it. `Interactive` ignores it; use
-`Write` on the session instead.
+Set `ExecOptions.Stdin` with `Run` or `Stream` to send data to the command's
+standard input. The gateway writes the payload and then closes stdin. When
+`Stdin` is nil or empty, the command sees EOF immediately. This lets you pass
+larger inputs, such as a script, without putting them on the command line.
+`Interactive` returns `ErrorInvalidArgument` for a non-empty `Stdin` payload.
+Send interactive input with the session's `Write` method.
 
 The payload travels in the exec request, so the gateway's gRPC message limit
 applies to the whole request. Core v0.1.11 rejects requests over 1 MiB with an
