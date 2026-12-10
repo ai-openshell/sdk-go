@@ -42,6 +42,30 @@ if err != nil {
 fmt.Printf("Refresh configured, next rotation: %s\n", status.NextRefreshAt)
 ```
 
+### Secret material from a workspace secret
+
+A secret material key can be supplied by a workspace secret instead of a
+value: `MaterialSecrets` maps the material key to the secret's name. The
+gateway requires every such key to be listed in `SecretMaterialKeys` too, so
+an older gateway refuses the request rather than ignoring the reference. The
+secret must be in the same workspace and must allow the effective token
+endpoint (its `RefreshUse`). The returned status reports the references in
+`MaterialSecrets`.
+
+```go
+status, err := client.Providers().Refresh().Configure(ctx, "default", &v1.RefreshConfig{
+    Provider:      "openai",
+    CredentialKey: "default",
+    Strategy:      v1.RefreshStrategyOAuth2ClientCredentials,
+    Material: map[string]string{
+        "client_id": "my-client-id",
+        "token_url": "https://oauth.example.com/token",
+    },
+    SecretMaterialKeys: []string{"client_secret"},
+    MaterialSecrets:    map[string]string{"client_secret": "shared-oauth-client"},
+})
+```
+
 ## Rotate
 
 Manually trigger an immediate credential rotation.
