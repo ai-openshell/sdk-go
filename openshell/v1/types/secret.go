@@ -5,8 +5,8 @@ package types
 
 import "time"
 
-// Secret is workspace-scoped secret metadata. Secret values are never
-// returned by update responses.
+// Secret is workspace-scoped secret metadata. The gateway never returns a
+// secret's value: not from Create, Get or Update.
 type Secret struct {
 	ID                string
 	Name              string
@@ -22,9 +22,26 @@ type Secret struct {
 }
 
 // SecretRefreshUse describes how a secret may be used as provider refresh
-// material. It is fixed when the secret is created.
+// material. It is set when the secret is created. Only an mTLS operator can
+// change it afterwards (SetSecretRefreshUse), which this SDK does not wrap.
 type SecretRefreshUse struct {
+	// AllowedEndpoints lists the token endpoints the value may be sent to
+	// during a refresh.
 	AllowedEndpoints []string
+}
+
+// SecretCreate describes a new workspace secret.
+type SecretCreate struct {
+	Name        string
+	Description string
+	// Value is the secret value. The gateway requires it to be non-empty.
+	Value string
+	// RefreshUse allows provider refresh to use the value. Nil creates a
+	// reveal-only secret, which no refresh can reference.
+	RefreshUse *SecretRefreshUse
+	Labels     map[string]string
+	// RequestID is an optional nonzero UUID for at-most-once admission.
+	RequestID string
 }
 
 // SecretUpdate describes a partial secret update. Nil pointer fields are left

@@ -291,7 +291,7 @@ Client
   ├── Providers()   → ProviderInterface   (CRUD + ensure)
   │     ├── Profiles() → ProfileInterface (list, get, import, update, lint, delete)
   │     └── Refresh()  → RefreshInterface (configure, status, rotate, delete)
-  ├── Secrets()     → SecretInterface     (update)
+  ├── Secrets()     → SecretInterface     (create, get, update, delete)
   ├── Workspaces()  → WorkspaceInterface  (create, get, list, delete, members)
   └── Policy()      → PolicyInterface     (draft review, approve, reject, merge, status)
 ```
@@ -319,7 +319,7 @@ stream completion.
 | Sandbox lifecycle (create, get, list, delete, watch, wait) | `SandboxInterface` | [Sandboxes](https://ai-openshell.github.io/sdk-go/api/sandboxes.html) |
 | Command execution (collected, streamed, interactive PTY) | `ExecInterface` | [Exec](https://ai-openshell.github.io/sdk-go/api/exec.html) |
 | Provider management (CRUD + idempotent ensure) | `ProviderInterface` | [Providers](https://ai-openshell.github.io/sdk-go/api/providers.html) |
-| Secret metadata and value updates | `SecretInterface` | [Secrets](https://ai-openshell.github.io/sdk-go/api/secrets.html) |
+| Workspace secrets: create, read metadata, update, delete | `SecretInterface` | [Secrets](https://ai-openshell.github.io/sdk-go/api/secrets.html) |
 | Provider profiles (list, import, lint, update) | `ProfileInterface` | [Profiles](https://ai-openshell.github.io/sdk-go/api/profiles.html) |
 | Credential refresh (configure, rotate, status) | `RefreshInterface` | [Refresh](https://ai-openshell.github.io/sdk-go/api/refresh.html) |
 | Service exposure (expose, list, delete) | `ServiceInterface` | [Services](https://ai-openshell.github.io/sdk-go/api/services.html) |
