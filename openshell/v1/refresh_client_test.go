@@ -25,12 +25,14 @@ import (
 
 type mockRefreshServer struct {
 	pb.UnimplementedOpenShellServer
-	mu           sync.Mutex
-	statuses     map[string]*pb.ProviderCredentialRefreshStatus // key: "provider/credentialKey"
-	getStatusErr error
-	configureErr error
-	rotateErr    error
-	deleteErr    error
+	mu               sync.Mutex
+	statuses         map[string]*pb.ProviderCredentialRefreshStatus // key: "provider/credentialKey"
+	lastInlineReq    *pb.InlineProviderRefreshSecretsRequest
+	getStatusErr     error
+	configureErr     error
+	rotateErr        error
+	inlineSecretsErr error
+	deleteErr        error
 }
 
 func newMockRefreshServer() *mockRefreshServer {
@@ -102,6 +104,23 @@ func (s *mockRefreshServer) RotateProviderCredential(_ context.Context, req *pb.
 	st.Status = "rotated"
 	st.LastRefreshTime = timestamppb.Now()
 	return &pb.RotateProviderCredentialResponse{Status: st}, nil
+}
+
+func (s *mockRefreshServer) InlineProviderRefreshSecrets(_ context.Context, req *pb.InlineProviderRefreshSecretsRequest) (*pb.InlineProviderRefreshSecretsResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastInlineReq = req
+	if s.inlineSecretsErr != nil {
+		return nil, s.inlineSecretsErr
+	}
+
+	key := refreshKey(req.GetProvider(), req.GetCredentialKey())
+	st, ok := s.statuses[key]
+	if !ok {
+		return nil, status.Errorf(codes.NotFound, "refresh config %q not found", key)
+	}
+	st.Status = "inlined"
+	return &pb.InlineProviderRefreshSecretsResponse{Status: st}, nil
 }
 
 func (s *mockRefreshServer) DeleteProviderRefresh(_ context.Context, req *pb.DeleteProviderRefreshRequest) (*pb.DeleteProviderRefreshResponse, error) {
@@ -336,6 +355,66 @@ func TestRefreshRotate_Error(t *testing.T) {
 	assert.Nil(t, result)
 	require.Error(t, err)
 	assert.True(t, IsUnavailable(err))
+}
+
+// --- InlineSecrets tests ---
+
+func TestRefreshInlineSecrets(t *testing.T) {
+	mock := newMockRefreshServer()
+	client, cleanup := setupRefreshTest(t, mock)
+	defer cleanup()
+
+	_, err := client.Configure(context.Background(), "team-alpha", &RefreshConfig{
+		Provider:           "openai",
+		CredentialKey:      "api-key",
+		Strategy:           RefreshStrategyOAuth2ClientCredentials,
+		Material:           map[string]string{"client_id": "id-1", "client_secret": "sec-ref"},
+		SecretMaterialKeys: []string{"client_secret"},
+	})
+	require.NoError(t, err)
+
+	result, err := client.InlineSecrets(context.Background(), "team-alpha", "openai", "api-key")
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, "openai", result.Provider)
+	assert.Equal(t, "prov-id-openai", result.ProviderID)
+	assert.Equal(t, "api-key", result.CredentialKey)
+	assert.Equal(t, RefreshStrategyOAuth2ClientCredentials, result.Strategy)
+	assert.Equal(t, "inlined", result.Status)
+
+	mock.mu.Lock()
+	req := mock.lastInlineReq
+	mock.mu.Unlock()
+	require.NotNil(t, req)
+	assert.Equal(t, "team-alpha", req.GetWorkspaceScope().GetWorkspace())
+	assert.Equal(t, "openai", req.GetProvider())
+	assert.Equal(t, "api-key", req.GetCredentialKey())
+}
+
+func TestRefreshInlineSecrets_NotFound(t *testing.T) {
+	mock := newMockRefreshServer()
+	client, cleanup := setupRefreshTest(t, mock)
+	defer cleanup()
+
+	result, err := client.InlineSecrets(context.Background(), "default", "openai", "nonexistent")
+
+	assert.Nil(t, result)
+	require.Error(t, err)
+	assert.True(t, IsNotFound(err))
+}
+
+func TestRefreshInlineSecrets_Error(t *testing.T) {
+	mock := newMockRefreshServer()
+	mock.inlineSecretsErr = status.Errorf(codes.PermissionDenied, "forbidden")
+	client, cleanup := setupRefreshTest(t, mock)
+	defer cleanup()
+
+	result, err := client.InlineSecrets(context.Background(), "default", "openai", "key")
+
+	assert.Nil(t, result)
+	require.Error(t, err)
+	assert.True(t, IsPermissionDenied(err))
 }
 
 // --- Delete tests ---
