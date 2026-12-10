@@ -25,9 +25,9 @@ type clientConfig struct {
 type ClientOption func(*clientConfig)
 
 // WithLogger sets the concurrent-safe logger for sanitized unary completion and
-// retry diagnostics. Nil disables these diagnostics; see types.Logger. It does
-// not reach the token refresher of an auto-resolved OAuth2 provider; pass
-// WithAuth with v1.RefreshableToken and v1.WithLogger to log refresh warnings.
+// retry diagnostics. For automatically configured OIDC auth, the same logger
+// also receives token renewal errors, including those an RPC can recover from.
+// Nil disables this logging. WithAuth providers configure their own logging.
 func WithLogger(l types.Logger) ClientOption {
 	return func(c *clientConfig) {
 		c.logger = l

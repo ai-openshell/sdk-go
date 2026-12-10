@@ -135,13 +135,16 @@ Diagnostics exclude bodies, authentication metadata, credentials and raw server
 error text. Nil logger disables this facility. Stream lifecycle diagnostics and
 global gRPC logging are outside this contract.
 
-`Config.Logger` does not reach token refresh. `RefreshableToken` logs its
-stale-token warnings only through its own `WithLogger` option, so pass the logger
-there as well:
+When you pass an auth provider to `v1.NewClient`, it controls its own logging.
+For a `RefreshableToken` provider, pass the logger to `v1.WithLogger` to receive
+stale-token warnings:
 
 ```go
 auth, err := v1.RefreshableToken(tokenSource, v1.WithLogger(logger))
 ```
+
+For automatically configured OIDC auth, [`gateway.WithLogger`](gateway.md#clientoption)
+also receives token renewal errors.
 
 ## Testing
 
