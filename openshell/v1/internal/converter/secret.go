@@ -36,6 +36,29 @@ func SecretFromProto(secret *pb.Secret) *types.Secret {
 	return result
 }
 
+// SecretCreateToProto converts a new SDK secret into its protobuf request.
+// Workspace scope is populated by the client.
+func SecretCreateToProto(secret *types.SecretCreate) *pb.CreateSecretRequest {
+	if secret == nil {
+		return nil
+	}
+	return &pb.CreateSecretRequest{
+		Name:        secret.Name,
+		Description: secret.Description,
+		Value:       secret.Value,
+		RefreshUse:  secretRefreshUseToProto(secret.RefreshUse),
+		Labels:      CopyStringMap(secret.Labels),
+		RequestId:   secret.RequestID,
+	}
+}
+
+func secretRefreshUseToProto(refreshUse *types.SecretRefreshUse) *pb.SecretRefreshUse {
+	if refreshUse == nil {
+		return nil
+	}
+	return &pb.SecretRefreshUse{AllowedEndpoints: CopyStringSlice(refreshUse.AllowedEndpoints)}
+}
+
 // SecretUpdateToProto converts a partial SDK secret update into its protobuf
 // representation. Workspace scope and name are populated by the client.
 func SecretUpdateToProto(update *types.SecretUpdate) *pb.UpdateSecretRequest {
