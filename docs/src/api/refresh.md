@@ -54,4 +54,17 @@ if err != nil {
 fmt.Printf("Rotated successfully at %s\n", status.LastRefreshAt)
 ```
 
+## InlineSecrets
+
+Copy workspace secrets referenced by a credential's refresh configuration into
+provider-owned refresh material and remove the secret references.
+
+```go
+status, err := client.Providers().Refresh().InlineSecrets(ctx, "default", "openai", "default")
+if err != nil {
+    log.Fatal(err)
+}
+fmt.Printf("Refresh status: %s\n", status.Status)
+```
+
 See also: [Error Handling](../error-handling.md), [Profiles](profiles.md)
