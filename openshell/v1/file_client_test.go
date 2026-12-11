@@ -5,7 +5,6 @@ package v1
 
 import (
 	"context"
-	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -24,10 +23,10 @@ import (
 type availableSSHTransport struct{}
 
 func (availableSSHTransport) available() bool { return true }
-func (availableSSHTransport) upload(context.Context, *pb.CreateSshSessionResponse, string, string) error {
+func (availableSSHTransport) upload(context.Context, *pb.CreateSshSessionResponse, SSHInterface, string, string, string, string) error {
 	return nil
 }
-func (availableSSHTransport) download(context.Context, *pb.CreateSshSessionResponse, string, string) error {
+func (availableSSHTransport) download(context.Context, *pb.CreateSshSessionResponse, SSHInterface, string, string, string, string) error {
 	return nil
 }
 
@@ -113,21 +112,14 @@ func TestFileUpload(t *testing.T) {
 	assert.Equal(t, 1, mock.createCallCount)
 }
 
-func TestFileTransfer_DefaultTransportReturnsUnavailableBeforeRPC(t *testing.T) {
+func TestFileTransfer_DefaultTransportIsAvailable(t *testing.T) {
 	mock := newMockFileServer()
 	client, cleanup := setupFileTest(t, mock)
 	defer cleanup()
-	client.transport = &defaultSSHTransport{}
+	transport := &defaultSSHTransport{}
+	client.transport = transport
 
-	err := client.Upload(context.Background(), "default", "sandbox", "/missing/local/file", "/remote/file")
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, ErrTransportNotAvailable))
-	assert.Equal(t, 0, mock.createCallCount)
-
-	err = client.Download(context.Background(), "default", "sandbox", "/remote/file", "/local/file")
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, ErrTransportNotAvailable))
-	assert.Equal(t, 0, mock.createCallCount)
+	assert.True(t, transport.available())
 }
 
 func TestFileUpload_CreateSessionError(t *testing.T) {

@@ -17,19 +17,22 @@ import (
 type fileClient struct {
 	client    pb.OpenShellClient
 	sandboxes SandboxInterface
+	ssh       SSHInterface
 	transport sshTransport
 }
 
+// sshTransport carries file bytes over the gateway's sandbox SSH relay.
 type sshTransport interface {
 	available() bool
-	upload(ctx context.Context, session *pb.CreateSshSessionResponse, localPath, remotePath string) error
-	download(ctx context.Context, session *pb.CreateSshSessionResponse, remotePath, localPath string) error
+	upload(ctx context.Context, session *pb.CreateSshSessionResponse, ssh SSHInterface, workspace, sandboxName, localPath, remotePath string) error
+	download(ctx context.Context, session *pb.CreateSshSessionResponse, ssh SSHInterface, workspace, sandboxName, remotePath, localPath string) error
 }
 
 func newFileClient(conn grpc.ClientConnInterface, sandboxes SandboxInterface) *fileClient {
 	return &fileClient{
 		client:    pb.NewOpenShellClient(conn),
 		sandboxes: sandboxes,
+		ssh:       newSSHClient(conn, sandboxes),
 		transport: &defaultSSHTransport{},
 	}
 }
@@ -43,6 +46,9 @@ func (f *fileClient) Upload(ctx context.Context, workspace, sandboxName string, 
 	}
 	if remotePath == "" {
 		return &StatusError{Code: ErrorInvalidArgument, Message: "remote path must not be empty"}
+	}
+	if localPath == "" {
+		return &StatusError{Code: ErrorInvalidArgument, Message: "local path must not be empty"}
 	}
 	if _, err := f.sandboxes.Get(ctx, workspace, sandboxName); err != nil {
 		return err
@@ -72,7 +78,7 @@ func (f *fileClient) Upload(ctx context.Context, workspace, sandboxName string, 
 		})
 	}()
 
-	return f.transport.upload(ctx, session, localPath, remotePath)
+	return f.transport.upload(ctx, session, f.ssh, workspace, sandboxName, localPath, remotePath)
 }
 
 func (f *fileClient) Download(ctx context.Context, workspace, sandboxName string, remotePath string, localPath string) error {
@@ -84,6 +90,9 @@ func (f *fileClient) Download(ctx context.Context, workspace, sandboxName string
 	}
 	if remotePath == "" {
 		return &StatusError{Code: ErrorInvalidArgument, Message: "remote path must not be empty"}
+	}
+	if localPath == "" {
+		return &StatusError{Code: ErrorInvalidArgument, Message: "local path must not be empty"}
 	}
 	if _, err := f.sandboxes.Get(ctx, workspace, sandboxName); err != nil {
 		return err
@@ -105,19 +114,5 @@ func (f *fileClient) Download(ctx context.Context, workspace, sandboxName string
 		})
 	}()
 
-	return f.transport.download(ctx, session, remotePath, localPath)
-}
-
-type defaultSSHTransport struct{}
-
-func (t *defaultSSHTransport) available() bool { return false }
-
-func (t *defaultSSHTransport) upload(_ context.Context, session *pb.CreateSshSessionResponse, localPath, remotePath string) error {
-	return fmt.Errorf("SSH transport to %s:%d not implemented (local: %s -> remote: %s)",
-		session.GetGatewayHost(), session.GetGatewayPort(), localPath, remotePath)
-}
-
-func (t *defaultSSHTransport) download(_ context.Context, session *pb.CreateSshSessionResponse, remotePath, localPath string) error {
-	return fmt.Errorf("SSH transport to %s:%d not implemented (remote: %s -> local: %s)",
-		session.GetGatewayHost(), session.GetGatewayPort(), remotePath, localPath)
+	return f.transport.download(ctx, session, f.ssh, workspace, sandboxName, remotePath, localPath)
 }
