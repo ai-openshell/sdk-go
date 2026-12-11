@@ -12,6 +12,7 @@ for each resource domain and manages the underlying gRPC connection. The
 | Accessor | Returns | Description |
 |----------|---------|-------------|
 | `Sandboxes()` | `SandboxInterface` | Sandbox lifecycle management |
+| `SandboxUpdates()` | `SandboxUpdatesInterface` | [Update stopped sandboxes](sandbox-updates.md) (concrete client) |
 | `SandboxTemplates()` | `SandboxTemplateInterface` | Reusable sandbox template management |
 | `Providers()` | `ProviderInterface` | Provider CRUD and idempotent ensure |
 | `Services()` | `ServiceInterface` | Service exposure and management |

@@ -93,6 +93,7 @@ additive concrete-client accessors such as `SandboxTemplates()`:
 | Accessor | Interface | Behavior |
 |----------|-----------|----------|
 | `Sandboxes()` | `SandboxInterface` | Full CRUD, Watch, WaitReady |
+| `SandboxUpdates()` | `SandboxUpdatesInterface` | [Returns Unimplemented](sandbox-updates.md) |
 | `SandboxTemplates()` | `SandboxTemplateInterface` | Full CRUD |
 | `Providers()` | `ProviderInterface` | Full CRUD, Ensure |
 | `Workspaces()` | `WorkspaceInterface` | Full CRUD, Members |

@@ -57,6 +57,7 @@ type Client struct {
 	templateCreate SandboxTemplateCreateInterface
 	suspendResume  SandboxSuspendResumeInterface
 	logsWatch      SandboxLogsWatchInterface
+	sandboxUpdates SandboxUpdatesInterface
 	templates      SandboxTemplateInterface
 	providers      ProviderInterface
 	services       ServiceInterface
@@ -111,6 +112,7 @@ func NewClient(cfg Config) (*Client, error) {
 	c.templateCreate = sandboxes
 	c.suspendResume = sandboxes
 	c.logsWatch = sandboxes
+	c.sandboxUpdates = newSandboxUpdatesClient(conn)
 	c.templates = newSandboxTemplateClient(conn)
 	c.providers = newProviderClient(conn)
 	c.services = newServiceClient(conn)
@@ -144,6 +146,9 @@ func (c *Client) SandboxSuspendResume() SandboxSuspendResumeInterface { return c
 
 // SandboxLogsWatch returns the resumable sandbox log and event watch sub-client.
 func (c *Client) SandboxLogsWatch() SandboxLogsWatchInterface { return c.logsWatch }
+
+// SandboxUpdates returns the stopped-sandbox update sub-client.
+func (c *Client) SandboxUpdates() SandboxUpdatesInterface { return c.sandboxUpdates }
 
 // Providers returns the provider sub-client.
 func (c *Client) Providers() ProviderInterface { return c.providers }
