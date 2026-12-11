@@ -6,8 +6,11 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"testing"
 	"time"
@@ -102,6 +105,44 @@ func TestSandboxCRUDAndExec(t *testing.T) {
 		require.Equal(t, 0, result.ExitCode)
 		require.Empty(t, result.Stdout)
 		require.Empty(t, result.Stderr)
+	})
+
+	t.Run("multi-MiB stdin", func(t *testing.T) {
+		stdinCtx, stdinCancel := context.WithTimeout(ctx, 30*time.Second)
+		defer stdinCancel()
+
+		payload := bytes.Repeat([]byte{0, '\n', '\r', 0xff}, 768<<10)
+		command := []string{"sh", "-c", "if [ -t 0 ] || [ -t 1 ] || [ -t 2 ]; then exit 99; fi; cat; printf 'separate stderr' >&2; exit 42"}
+		opts := v1.ExecOptions{Stdin: payload, NoLoginShell: true}
+
+		result, err := client.Exec().Run(stdinCtx, "default", name, command, opts)
+		require.NoError(t, err)
+		require.Equal(t, 42, result.ExitCode)
+		require.Equal(t, "separate stderr", string(result.Stderr))
+		require.True(t, bytes.Equal(payload, result.Stdout), "Run stdout differs from the %d-byte payload (received %d bytes)", len(payload), len(result.Stdout))
+
+		stream, err := client.Exec().Stream(stdinCtx, "default", name, command, opts)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, stream.Close()) }()
+		var stdout, stderr []byte
+		for {
+			chunk, err := stream.Next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			require.NoError(t, err)
+			switch chunk.Stream {
+			case v1.StreamStdout:
+				stdout = append(stdout, chunk.Data...)
+			case v1.StreamStderr:
+				stderr = append(stderr, chunk.Data...)
+			}
+		}
+		code, err := stream.ExitCode()
+		require.NoError(t, err)
+		require.Equal(t, 42, code)
+		require.Equal(t, "separate stderr", string(stderr))
+		require.True(t, bytes.Equal(payload, stdout), "Stream stdout differs from the %d-byte payload (received %d bytes)", len(payload), len(stdout))
 	})
 }
 

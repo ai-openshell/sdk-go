@@ -5,6 +5,7 @@ package v1
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"sync"
 
@@ -12,6 +13,13 @@ import (
 	pb "github.com/ai-openshell/sdk-go/proto/openshellv1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+)
+
+const (
+	execMessageLimit = 1 << 20 // Gateway limit on decoded protobuf messages.
+	execStdinLimit   = 4 << 20
+	execStdinFrame   = 4 << 10
 )
 
 type execClient struct {
@@ -24,25 +32,11 @@ func newExecClient(conn grpc.ClientConnInterface, sandboxes SandboxInterface) *e
 }
 
 func (e *execClient) Run(ctx context.Context, workspace, sandboxName string, command []string, opts ...ExecOptions) (*ExecResult, error) {
-	if sandboxName == "" {
-		return nil, &StatusError{Code: ErrorInvalidArgument, Message: "sandbox name must not be empty"}
-	}
-	owner, err := sandboxOwner(ctx, e.sandboxes, workspace, sandboxName)
+	streamCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := e.openExec(streamCtx, cancel, workspace, sandboxName, command, opts)
 	if err != nil {
 		return nil, err
-	}
-	var opt *ExecOptions
-	if len(opts) > 0 {
-		opt = &opts[0]
-	}
-	req := converter.ExecRequestToProto(sandboxName, command, opt)
-	req.WorkspaceScope = namedWorkspaceScope(workspace)
-
-	stream, err := openRouted(ctx, owner, func(ctx context.Context) (grpc.ServerStreamingClient[pb.ExecSandboxEvent], error) {
-		return e.client.ExecSandbox(ctx, req)
-	})
-	if err != nil {
-		return nil, converter.FromGRPCError(err)
 	}
 
 	var events []*pb.ExecSandboxEvent
@@ -61,30 +55,119 @@ func (e *execClient) Run(ctx context.Context, workspace, sandboxName string, com
 }
 
 func (e *execClient) Stream(ctx context.Context, workspace, sandboxName string, command []string, opts ...ExecOptions) (ExecStream, error) {
+	streamCtx, cancel := context.WithCancel(ctx)
+	stream, err := e.openExec(streamCtx, cancel, workspace, sandboxName, command, opts)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	return &execStream{stream: stream, cancel: cancel}, nil
+}
+
+type execEventReceiver interface {
+	Recv() (*pb.ExecSandboxEvent, error)
+}
+
+func (e *execClient) openExec(ctx context.Context, cancel context.CancelFunc, workspace, sandboxName string, command []string, opts []ExecOptions) (execEventReceiver, error) {
 	if sandboxName == "" {
 		return nil, &StatusError{Code: ErrorInvalidArgument, Message: "sandbox name must not be empty"}
-	}
-	owner, err := sandboxOwner(ctx, e.sandboxes, workspace, sandboxName)
-	if err != nil {
-		return nil, err
 	}
 	var opt *ExecOptions
 	if len(opts) > 0 {
 		opt = &opts[0]
+		if size := len(opt.Stdin); size > execStdinLimit {
+			return nil, &StatusError{Code: ErrorInvalidArgument, Message: fmt.Sprintf("exec stdin size %d bytes exceeds the %d-byte limit", size, execStdinLimit)}
+		}
 	}
 	req := converter.ExecRequestToProto(sandboxName, command, opt)
 	req.WorkspaceScope = namedWorkspaceScope(workspace)
 
-	streamCtx, cancel := context.WithCancel(ctx)
-	stream, err := openRouted(streamCtx, owner, func(ctx context.Context) (grpc.ServerStreamingClient[pb.ExecSandboxEvent], error) {
-		return e.client.ExecSandbox(ctx, req)
-	})
-	if err != nil {
-		cancel()
-		return nil, converter.FromGRPCError(err)
+	var start *pb.ExecSandboxInput
+	var stdin []byte
+	if proto.Size(req) > execMessageLimit {
+		stdin, req.Stdin = req.Stdin, nil
+		start = &pb.ExecSandboxInput{Payload: &pb.ExecSandboxInput_Start{Start: req}}
+		if size := proto.Size(start); size > execMessageLimit {
+			return nil, &StatusError{Code: ErrorInvalidArgument, Message: fmt.Sprintf("exec start message size %d bytes exceeds the %d-byte limit", size, execMessageLimit)}
+		}
 	}
 
-	return &execStream{stream: stream, cancel: cancel}, nil
+	owner, err := sandboxOwner(ctx, e.sandboxes, workspace, sandboxName)
+	if err != nil {
+		return nil, err
+	}
+	if start != nil {
+		return e.openPipedExec(ctx, cancel, owner, start, stdin)
+	}
+
+	stream, err := openRouted(ctx, owner, func(ctx context.Context) (grpc.ServerStreamingClient[pb.ExecSandboxEvent], error) {
+		return e.client.ExecSandbox(ctx, req)
+	})
+	return stream, converter.FromGRPCError(err)
+}
+
+func (e *execClient) openPipedExec(ctx context.Context, cancel context.CancelFunc, owner string, start *pb.ExecSandboxInput, stdin []byte) (*pipedExec, error) {
+	stream, err := openBidiRouted(ctx, owner, start, e.client.ExecSandboxInteractive)
+	if err != nil {
+		return nil, converter.FromGRPCError(err)
+	}
+	piped := &pipedExec{stream: stream, cancel: cancel, sendDone: make(chan struct{})}
+	// Input and output have independent flow control. A command can produce
+	// output before it reads stdin, so send frames while the caller receives.
+	go piped.sendStdin(stdin)
+	return piped, nil
+}
+
+type pipedExec struct {
+	stream   grpc.BidiStreamingClient[pb.ExecSandboxInput, pb.ExecSandboxEvent]
+	cancel   context.CancelFunc
+	sendDone chan struct{}
+	sendErr  error
+}
+
+func (p *pipedExec) sendStdin(stdin []byte) {
+	defer close(p.sendDone)
+	for offset := 0; offset < len(stdin); {
+		end := min(offset+execStdinFrame, len(stdin))
+		input := &pb.ExecSandboxInput{Payload: &pb.ExecSandboxInput_Stdin{Stdin: stdin[offset:end]}}
+		if err := p.stream.Send(input); err != nil {
+			// A send-side EOF only means the RPC stopped accepting writes.
+			// Exposing it as a cause would make this error look like a clean read EOF.
+			if err == io.EOF {
+				err = nil
+			}
+			p.sendErr = &StatusError{
+				Code:    ErrorConflict,
+				Message: fmt.Sprintf("exec stdin transmission stopped after submitting %d of %d bytes; the command may have received partial input", offset, len(stdin)),
+				Cause:   err,
+			}
+			return
+		}
+		offset = end
+	}
+	p.sendErr = p.stream.CloseSend()
+}
+
+func (p *pipedExec) Recv() (*pb.ExecSandboxEvent, error) {
+	event, err := p.stream.Recv()
+	if err == nil && event.GetExit() != nil {
+		// Check the final RPC status before exposing Exit to either caller.
+		_, err = p.stream.Recv()
+		if err == nil {
+			p.cancel()
+			return nil, &StatusError{Code: ErrorInternal, Message: "received event after exit"}
+		}
+	}
+	if err == io.EOF {
+		<-p.sendDone
+		if p.sendErr != nil {
+			return nil, p.sendErr
+		}
+		if event != nil {
+			return event, nil
+		}
+	}
+	return event, err
 }
 
 func (e *execClient) Interactive(ctx context.Context, workspace, sandboxName string, command []string, cols, rows uint32, opts ...ExecOptions) (InteractiveSession, error) {
@@ -117,9 +200,9 @@ func (e *execClient) Interactive(ctx context.Context, workspace, sandboxName str
 	return newInteractiveSession(streamCtx, cancel, stream), nil
 }
 
-// execStream wraps a server-streaming RPC into the ExecStream interface.
+// execStream exposes exec events through the ExecStream interface.
 type execStream struct {
-	stream   grpc.ServerStreamingClient[pb.ExecSandboxEvent]
+	stream   execEventReceiver
 	cancel   context.CancelFunc
 	exitCode int
 	exited   bool

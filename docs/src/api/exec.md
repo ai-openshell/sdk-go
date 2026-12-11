@@ -39,9 +39,17 @@ larger inputs, such as a script, without putting them on the command line.
 `Interactive` returns `ErrorInvalidArgument` for a non-empty `Stdin` payload.
 Send interactive input with the session's `Write` method.
 
-The payload travels in the exec request, so the gateway's gRPC message limit
-applies to the whole request. Core v0.1.11 rejects requests over 1 MiB with an
-`OutOfRange` error.
+Requests that fit in the gateway's 1 MiB gRPC message limit carry stdin in the
+exec request. For larger requests, the SDK streams stdin without allocating a
+TTY, so stdout and stderr stay separate. The SDK rejects stdin larger than
+4 MiB with `ErrorInvalidArgument` before contacting the gateway. The command
+and its options must fit in the initial request.
+
+If the RPC ends cleanly but stops accepting stdin frames before the SDK sends
+the full payload, `Run` or the stream iterator reports `ErrorConflict` with
+the number of bytes submitted. The command may already have processed part of
+the input. If the gateway returns a failing RPC status, the SDK reports that
+status.
 
 ```go
 result, err := client.Exec().Run(ctx, "default", "sbx-123", []string{"sh", "-c", "cat > /tmp/input.txt"},

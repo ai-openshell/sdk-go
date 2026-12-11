@@ -133,6 +133,8 @@ type ExecOptions struct {
 	NoLoginShell bool
 	// Stdin supplies standard input for Run and Stream. The gateway writes
 	// the payload and closes stdin. A nil or empty payload gives immediate EOF.
+	// The maximum payload is 4 MiB. Requests over the gateway's message limit
+	// stream stdin without a TTY, preserving separate stdout and stderr.
 	// Interactive returns ErrorInvalidArgument for a non-empty Stdin payload.
 	// Send interactive input with the session's Write method.
 	Stdin []byte
