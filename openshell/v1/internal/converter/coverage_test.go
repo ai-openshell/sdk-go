@@ -424,6 +424,31 @@ func TestConverterCoversAllProtoFields_McpOptions(t *testing.T) {
 	assertAllFieldsCovered(t, (&sandboxpb.McpOptions{}).ProtoReflect().Descriptor(), handled, nil)
 }
 
+func TestConverterCoversAllProtoFields_Secret(t *testing.T) {
+	handled := fieldSet{
+		"metadata":          true,
+		"description":       true,
+		"refresh_use":       true,
+		"value_update_time": true,
+	}
+
+	assertAllFieldsCovered(t, (&pb.Secret{}).ProtoReflect().Descriptor(), handled, nil)
+}
+
+func TestConverterCoversAllProtoFields_UpdateSecretRequest(t *testing.T) {
+	handled := fieldSet{
+		"workspace_scope":           true,
+		"name":                      true,
+		"value":                     true,
+		"description":               true,
+		"labels":                    true,
+		"expected_resource_version": true,
+		"request_id":                true,
+	}
+
+	assertAllFieldsCovered(t, (&pb.UpdateSecretRequest{}).ProtoReflect().Descriptor(), handled, nil)
+}
+
 // fieldSet tracks proto field names that the converter handles.
 type fieldSet map[string]bool
 

@@ -27,6 +27,7 @@ func TestNewClient_ValidConfig(t *testing.T) {
 
 	assert.NotNil(t, client.Sandboxes())
 	assert.NotNil(t, client.Providers())
+	assert.NotNil(t, client.Secrets())
 	assert.NotNil(t, client.Exec())
 	assert.NotNil(t, client.Files())
 	assert.NotNil(t, client.Health())
