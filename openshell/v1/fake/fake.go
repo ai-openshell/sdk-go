@@ -25,6 +25,7 @@ type Client struct {
 	sandboxBroadcaster *watchBroadcaster[*types.Sandbox]
 
 	sandboxes      v1.SandboxInterface
+	rootfsStaging  v1.SandboxRootfsTarStagingInterface
 	templateCreate v1.SandboxTemplateCreateInterface
 	suspendResume  v1.SandboxSuspendResumeInterface
 	logsWatch      v1.SandboxLogsWatchInterface
@@ -89,6 +90,7 @@ func NewClient(opts ...ClientOption) *Client {
 
 	sandboxes := newFakeSandboxClient(fc.sandboxStore, fc.templateStore, fc.sandboxBroadcaster, fc.isClosed)
 	fc.sandboxes = sandboxes
+	fc.rootfsStaging = sandboxes
 	fc.templateCreate = sandboxes
 	fc.suspendResume = sandboxes
 	fc.logsWatch = sandboxes
@@ -121,6 +123,11 @@ func (fc *Client) isClosed() bool {
 
 // Sandboxes returns the sandbox sub-client.
 func (fc *Client) Sandboxes() v1.SandboxInterface { return fc.sandboxes }
+
+// SandboxRootfsTarStaging returns the sandbox rootfs tar staging sub-client.
+func (fc *Client) SandboxRootfsTarStaging() v1.SandboxRootfsTarStagingInterface {
+	return fc.rootfsStaging
+}
 
 // SandboxTemplates returns the reusable sandbox template sub-client.
 func (fc *Client) SandboxTemplates() v1.SandboxTemplateInterface { return fc.templates }

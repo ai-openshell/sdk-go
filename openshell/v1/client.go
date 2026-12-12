@@ -55,6 +55,7 @@ type Client struct {
 	closeErr  error
 
 	sandboxes      SandboxInterface
+	rootfsStaging  SandboxRootfsTarStagingInterface
 	templateCreate SandboxTemplateCreateInterface
 	suspendResume  SandboxSuspendResumeInterface
 	logsWatch      SandboxLogsWatchInterface
@@ -111,6 +112,7 @@ func NewClient(cfg Config) (*Client, error) {
 
 	sandboxes := newSandboxClient(conn)
 	c.sandboxes = sandboxes
+	c.rootfsStaging = sandboxes
 	c.templateCreate = sandboxes
 	c.suspendResume = sandboxes
 	c.logsWatch = sandboxes
@@ -134,6 +136,11 @@ func NewClient(cfg Config) (*Client, error) {
 
 // Sandboxes returns the sandbox sub-client.
 func (c *Client) Sandboxes() SandboxInterface { return c.sandboxes }
+
+// SandboxRootfsTarStaging returns the sandbox rootfs tar staging sub-client.
+func (c *Client) SandboxRootfsTarStaging() SandboxRootfsTarStagingInterface {
+	return c.rootfsStaging
+}
 
 // SandboxTemplates returns the reusable sandbox template sub-client.
 func (c *Client) SandboxTemplates() SandboxTemplateInterface { return c.templates }

@@ -100,6 +100,7 @@ additive concrete-client accessors such as `SandboxTemplates()`:
 | `Sandboxes()` | `SandboxInterface` | Full CRUD, Watch, WaitReady |
 | `SandboxUpdates()` | `SandboxUpdatesInterface` | [Returns Unimplemented](sandbox-updates.md) |
 | `SandboxTemplates()` | `SandboxTemplateInterface` | Full CRUD |
+| `SandboxRootfsTarStaging()` | `SandboxRootfsTarStagingInterface` | Returns `Unimplemented` because staging requires the gateway filesystem |
 | `Providers()` | `ProviderInterface` | Full CRUD, Ensure |
 | `Secrets()` | `SecretInterface` | Partial update with optimistic concurrency |
 | `Workspaces()` | `WorkspaceInterface` | Full CRUD, Members |

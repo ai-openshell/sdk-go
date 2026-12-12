@@ -14,6 +14,7 @@ for each resource domain and manages the underlying gRPC connection. The
 | `Sandboxes()` | `SandboxInterface` | Sandbox lifecycle management |
 | `SandboxUpdates()` | `SandboxUpdatesInterface` | [Update stopped sandboxes](sandbox-updates.md) (concrete client) |
 | `SandboxTemplates()` | `SandboxTemplateInterface` | Reusable sandbox template management |
+| `SandboxRootfsTarStaging()` | `SandboxRootfsTarStagingInterface` | [Local rootfs tar staging](sandboxes.md#stage-a-local-rootfs-tar-archive) (concrete client) |
 | `Providers()` | `ProviderInterface` | Provider CRUD and idempotent ensure |
 | `Secrets()` | `SecretInterface` | Workspace secret updates |
 | `Services()` | `ServiceInterface` | Service exposure and management |
