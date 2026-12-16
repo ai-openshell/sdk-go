@@ -23,6 +23,11 @@ actionlint = "1.7.12"
 shellcheck = "0.11.0"
 zizmor = "1.32.0"
 mdbook = "0.5.4"
+# The E2E gateway runs on kind (hack/automation/start-gateway.sh), with the
+# versions core's own Kubernetes E2E uses.
+kind = { version = "0.31.0", os = ["linux", "macos"], version_prefix = "v" }
+kubectl = { version = "1.36.1", version_prefix = "v" }
+helm = { version = "4.2.0", version_prefix = "v" }
 
 [tasks.test]
 description = "Run unit tests with coverage"

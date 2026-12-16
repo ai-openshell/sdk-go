@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Runs the E2E suite against the published gateway of a core version, started
-# from core's deploy/docker files (hack/automation/start-gateway.sh).
+# Runs the E2E suite against the published gateway of a core version, installed
+# from core's Helm chart on a kind cluster (hack/automation/start-gateway.sh).
 name: e2e
 
 on:
@@ -37,7 +37,7 @@ jobs:
           install: false
 
       - name: Install tools
-        run: mise install --locked go yq
+        run: mise install --locked go yq kind kubectl helm
 
       - name: Start the gateway
         env:

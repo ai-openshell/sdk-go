@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # SPDX-License-Identifier: Apache-2.0
 
-# core-registry.sh: sourced by start-gateway.sh and open-bump-pr.sh.
+# core-registry.sh: sourced by open-bump-pr.sh.
 #
 # core_registry <version> prints the registry that holds the core gateway
 # image <version> (X.Y.Z or X.Y.Z-pre.N), or fails when neither has it yet.

@@ -11,7 +11,7 @@ Workflows run them with a token of the `ai-openshell-sdk-go` GitHub App (`ai-ope
 | `bump-pr-body.md` | | PR body template for `open-bump-pr.sh`. |
 | `fill-template.sh <template> KEY=value...` | | Print a template with its `{{KEY}}` placeholders filled (`fill` in `template.jq`): values are passed to jq as arguments, inserted as is and never scanned again, and a placeholder without an argument fails. Used by `open-bump-pr.sh` and `hack/migration/port-pr.sh`. |
 | `fill-template-test.sh` | | Offline tests for `fill-template.sh`; part of `workflows:check`. |
-| `core-registry.sh` | | Sourced by `start-gateway.sh` and `open-bump-pr.sh`: `core_registry <version>` prints the registry that holds a core release's images, `quay.io/ai-openshell` for releases since the move and `ghcr.io/nvidia/openshell` for older ones. |
+| `core-registry.sh` | | Sourced by `open-bump-pr.sh`: `core_registry <version>` prints the registry that holds a core release's images, `quay.io/ai-openshell` for releases since the move and `ghcr.io/nvidia/openshell` for older ones. |
 | `merge-bump-pr.sh [--dry-run] [--auto-merge on\|off]` | `core:merge` | Merge stable proposals that change no proto: one commit with a provenance check from the bump App, exactly the pin bump, green checks, no `hold` label. Off unless `CORE_AUTO_MERGE` is `on`. |
 | `pin-bump.sh` | | Sourced by `open-bump-pr.sh` and `merge-bump-pr.sh`: `pin_bump_edit <tag> <kind>` makes the pin and README edits of a bump, `pin_bump_tree <base> <tag> <kind>` prints the tree a bump commit with only those edits has, `older <a> <b>` compares release tags. |
 | `merge-bump-pr-test.sh` | | Offline tests for `pin-bump.sh` and `merge-bump-pr.sh` in scratch Git repositories, with the gh stub in `testdata/merge-bump/bin/`; part of `workflows:check`. |
@@ -30,7 +30,7 @@ Workflows run them with a token of the `ai-openshell-sdk-go` GitHub App (`ai-ope
 | `rpc-issues-test.sh [--update]` | | Offline planner, `rpc-issues.sh --plan-input`, coverage, exceptions, and drift link tests on `testdata/rpc-issues/`; part of `workflows:check`. |
 | `report-failure.sh <job> <run-url>` | | Record a failed run in the drift issue: one dated line per job and day, with the latest run and a count when the job fails again that day. Called from `if: failure()` steps. |
 | `drift-issue.sh` | | Shared helpers for the two drift issue scripts (sourced, not run). |
-| `start-gateway.sh <core-semver>`, `stop-gateway.sh` | | Run the published gateway container for a core version with the Docker driver and a plaintext endpoint for the E2E lane, and collect its log. |
+| `start-gateway.sh <core-semver>`, `stop-gateway.sh` | | Install core's published Helm chart for a core version on a local kind cluster (Kubernetes driver, plaintext endpoint) for the E2E lane, and collect its log. Core's release images carry only the Kubernetes driver. |
 
 | Workflow | Script |
 |----------|--------|
