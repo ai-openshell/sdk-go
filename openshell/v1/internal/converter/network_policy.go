@@ -83,6 +83,8 @@ func policyNetworkEndpointFromProto(ep *sbv1.NetworkEndpoint) types.PolicyNetwor
 		SigningService:               ep.GetSigningService(),
 		SigningRegion:                ep.GetSigningRegion(),
 		JSONRPCMaxBodyBytes:          ep.GetJsonRpcMaxBodyBytes(),
+		ForwardRequestID:             ep.GetForwardRequestId(),
+		ForwardTraceContext:          ep.GetForwardTraceContext(),
 	}
 	if binding := ep.GetCredentialBinding(); binding != nil {
 		result.CredentialBinding = &types.NetworkCredentialBinding{
@@ -145,6 +147,8 @@ func policyNetworkEndpointToProto(ep *types.PolicyNetworkEndpoint) *sbv1.Network
 		SigningService:               ep.SigningService,
 		SigningRegion:                ep.SigningRegion,
 		JsonRpcMaxBodyBytes:          ep.JSONRPCMaxBodyBytes,
+		ForwardRequestId:             ep.ForwardRequestID,
+		ForwardTraceContext:          ep.ForwardTraceContext,
 	}
 	if ep.CredentialBinding != nil {
 		result.CredentialBinding = &sbv1.NetworkCredentialBinding{
