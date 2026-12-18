@@ -152,6 +152,7 @@ func (s *mockExecServer) ExecSandboxInteractive(stream grpc.BidiStreamingServer[
 	}
 	s.mu.Lock()
 	waitInput := s.interactiveWaitInput
+	resumeInput := s.interactiveResumeInput
 	s.mu.Unlock()
 
 	if waitInput {
@@ -162,14 +163,14 @@ func (s *mockExecServer) ExecSandboxInteractive(stream grpc.BidiStreamingServer[
 		s.mu.Lock()
 		s.receivedInputs = append(s.receivedInputs, msg)
 		s.mu.Unlock()
-		if s.interactiveResumeInput != nil {
+		if resumeInput != nil {
 			if err := stream.Send(&pb.ExecSandboxEvent{
 				Payload: &pb.ExecSandboxEvent_Stdout{Stdout: &pb.ExecSandboxStdout{Data: msg.GetStdin()}},
 			}); err != nil {
 				return err
 			}
 			select {
-			case <-s.interactiveResumeInput:
+			case <-resumeInput:
 			case <-stream.Context().Done():
 				return stream.Context().Err()
 			}
