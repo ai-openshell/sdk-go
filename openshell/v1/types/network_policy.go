@@ -85,8 +85,14 @@ type PolicyNetworkEndpoint struct {
 	SigningService       string
 	SigningRegion        string
 	JSONRPCMaxBodyBytes  uint32
-	Mcp                  *McpOptions
-	CredentialBinding    *NetworkCredentialBinding
+	// ForwardRequestID sends the inspected request's OpenShell receipt to
+	// this upstream.
+	ForwardRequestID bool
+	// ForwardTraceContext sends the supervisor request span's W3C trace
+	// context to this upstream.
+	ForwardTraceContext bool
+	Mcp                 *McpOptions
+	CredentialBinding   *NetworkCredentialBinding
 }
 
 // NetworkCredentialBinding binds an endpoint to static credentials from an attached provider.

@@ -260,6 +260,8 @@ func TestConverterCoversAllProtoFields_NetworkEndpoint(t *testing.T) {
 		"signing_service":                 true,
 		"signing_region":                  true,
 		"json_rpc_max_body_bytes":         true,
+		"forward_request_id":              true,
+		"forward_trace_context":           true,
 		"mcp":                             true,
 		"credential_binding":              true,
 	}
