@@ -9,6 +9,7 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"time"
 
 	pb "github.com/ai-openshell/sdk-go/proto/openshellv1"
 	"github.com/stretchr/testify/assert"
@@ -31,6 +32,8 @@ type routingServer struct {
 	mu       sync.Mutex
 	wantedBy []string
 	routes   []string
+	piped    bool
+	stdin    []byte
 }
 
 func (s *routingServer) GetSandbox(ctx context.Context, _ *pb.GetSandboxRequest) (*pb.SandboxResponse, error) {
@@ -70,6 +73,25 @@ func (s *routingServer) ExecSandboxInteractive(stream grpc.BidiStreamingServer[p
 	}
 	if err := s.route(stream.Context()); err != nil {
 		return err
+	}
+	if s.piped {
+		if err := stream.SendHeader(metadata.MD{}); err != nil {
+			return err
+		}
+		var stdin []byte
+		for {
+			input, err := stream.Recv()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			stdin = append(stdin, input.GetStdin()...)
+		}
+		s.mu.Lock()
+		s.stdin = stdin
+		s.mu.Unlock()
 	}
 	return stream.Send(exitEvent())
 }
@@ -133,6 +155,22 @@ func TestExecWithoutOwnerIsUnrouted(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{""}, srv.routes)
+}
+
+func TestExecPipedStdinRetriesWithoutOwnerRoute(t *testing.T) {
+	srv := &routingServer{owner: "openshell-1", routedErr: status.Error(codes.Unavailable, ""), piped: true}
+	exec, _ := routingClients(t, srv)
+	payload := make([]byte, 1<<20)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	result, err := exec.Run(ctx, "default", "box", []string{"cat"}, ExecOptions{Stdin: payload})
+	require.NoError(t, err)
+	require.Zero(t, result.ExitCode)
+
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	require.Equal(t, []string{"openshell-1", ""}, srv.routes)
+	require.Equal(t, payload, srv.stdin)
 }
 
 func TestRoutedCallsRetryOnceWithoutHintWhenOwnerHasNoEndpoints(t *testing.T) {

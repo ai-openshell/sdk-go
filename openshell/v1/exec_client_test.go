@@ -4,9 +4,12 @@
 package v1
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +22,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/proto"
 )
 
 // stubSandboxResolver implements SandboxInterface for testing name-to-ID resolution.
@@ -84,13 +88,16 @@ type mockExecServer struct {
 	execErr         error
 	lastExecRequest *pb.ExecSandboxRequest
 
-	interactiveEvents    []*pb.ExecSandboxEvent
-	interactiveErr       error
-	interactiveWaitInput bool
-	interactiveBlock     bool
-	interactiveWaitEOF   bool
-	interactiveFinalErr  error
-	receivedInputs       []*pb.ExecSandboxInput
+	interactiveEvents      []*pb.ExecSandboxEvent
+	interactiveErr         error
+	interactiveWaitInput   bool
+	interactiveBlock       bool
+	interactiveWaitEOF     bool
+	interactiveStopInput   bool
+	interactiveCancelled   chan struct{}
+	interactiveFinalErr    error
+	interactiveResumeInput <-chan struct{}
+	receivedInputs         []*pb.ExecSandboxInput
 }
 
 func newMockExecServer() *mockExecServer {
@@ -143,18 +150,6 @@ func (s *mockExecServer) ExecSandboxInteractive(stream grpc.BidiStreamingServer[
 		<-stream.Context().Done()
 		return stream.Context().Err()
 	}
-	if waitEOF {
-		for {
-			_, recvErr := stream.Recv()
-			if recvErr == io.EOF {
-				break
-			}
-			if recvErr != nil {
-				return recvErr
-			}
-		}
-	}
-
 	s.mu.Lock()
 	waitInput := s.interactiveWaitInput
 	s.mu.Unlock()
@@ -167,20 +162,48 @@ func (s *mockExecServer) ExecSandboxInteractive(stream grpc.BidiStreamingServer[
 		s.mu.Lock()
 		s.receivedInputs = append(s.receivedInputs, msg)
 		s.mu.Unlock()
+		if s.interactiveResumeInput != nil {
+			if err := stream.Send(&pb.ExecSandboxEvent{
+				Payload: &pb.ExecSandboxEvent_Stdout{Stdout: &pb.ExecSandboxStdout{Data: msg.GetStdin()}},
+			}); err != nil {
+				return err
+			}
+			select {
+			case <-s.interactiveResumeInput:
+			case <-stream.Context().Done():
+				return stream.Context().Err()
+			}
+		}
 	}
-
-	// Read subsequent messages until client closes, collecting them
-	go func() {
+	if waitEOF {
 		for {
 			msg, recvErr := stream.Recv()
+			if recvErr == io.EOF {
+				break
+			}
 			if recvErr != nil {
-				return
+				return recvErr
 			}
 			s.mu.Lock()
 			s.receivedInputs = append(s.receivedInputs, msg)
 			s.mu.Unlock()
 		}
-	}()
+	}
+
+	// Read subsequent messages until client closes, collecting them
+	if !waitEOF && !s.interactiveStopInput {
+		go func() {
+			for {
+				msg, recvErr := stream.Recv()
+				if recvErr != nil {
+					return
+				}
+				s.mu.Lock()
+				s.receivedInputs = append(s.receivedInputs, msg)
+				s.mu.Unlock()
+			}
+		}()
+	}
 
 	// Send canned events
 	for _, ev := range events {
@@ -188,13 +211,18 @@ func (s *mockExecServer) ExecSandboxInteractive(stream grpc.BidiStreamingServer[
 			return err
 		}
 	}
+	if s.interactiveCancelled != nil {
+		<-stream.Context().Done()
+		close(s.interactiveCancelled)
+		return stream.Context().Err()
+	}
 	return finalErr
 }
 
 func setupExecTest(t *testing.T, mock *mockExecServer) (*execClient, func()) {
 	t.Helper()
 	lis := bufconn.Listen(bufSize)
-	srv := grpc.NewServer()
+	srv := grpc.NewServer(grpc.MaxRecvMsgSize(1<<20), grpc.StaticStreamWindowSize(64<<10))
 	pb.RegisterOpenShellServer(srv, mock)
 	go func() { _ = srv.Serve(lis) }()
 
@@ -213,6 +241,252 @@ func setupExecTest(t *testing.T, mock *mockExecServer) (*execClient, func()) {
 }
 
 // --- T043: Run and Stream tests ---
+
+func TestExecStdinTransport(t *testing.T) {
+	command := []string{"cat"}
+	request := &pb.ExecSandboxRequest{
+		Sandbox: "sandbox", Command: command, WorkspaceScope: namedWorkspaceScope("default"),
+		Workdir: "/sandbox", Environment: map[string]string{"KEY": "value"}, NoLoginShell: true,
+	}
+	request.Stdin = make([]byte, 1<<20)
+	atLimit := len(request.Stdin) - (proto.Size(request) - (1 << 20))
+	events := []*pb.ExecSandboxEvent{
+		{Payload: &pb.ExecSandboxEvent_Stdout{Stdout: &pb.ExecSandboxStdout{Data: []byte("out")}}},
+		{Payload: &pb.ExecSandboxEvent_Stderr{Stderr: &pb.ExecSandboxStderr{Data: []byte("err")}}},
+		{Payload: &pb.ExecSandboxEvent_Exit{Exit: &pb.ExecSandboxExit{ExitCode: 42}}},
+	}
+	for _, tc := range []struct {
+		name string
+		size int
+		bidi bool
+	}{
+		{"at encoded limit", atLimit, false},
+		{"one byte over encoded limit", atLimit + 1, true},
+		{"at stdin limit", 4 << 20, true},
+	} {
+		for _, streaming := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%t", tc.name, streaming), func(t *testing.T) {
+				mock := &mockExecServer{execEvents: events, interactiveEvents: events, interactiveWaitEOF: true}
+				client, cleanup := setupExecTest(t, mock)
+				defer cleanup()
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				payload := bytes.Repeat([]byte{0, '\n', '\r', 0xff, 'x'}, tc.size/5+1)[:tc.size]
+				opts := ExecOptions{Stdin: payload, WorkDir: request.Workdir, Env: request.Environment, NoLoginShell: true}
+				if streaming {
+					stream, err := client.Stream(ctx, "default", "sandbox", command, opts)
+					require.NoError(t, err)
+					defer func() { require.NoError(t, stream.Close()) }()
+					for _, want := range []ExecChunk{{Stream: StreamStdout, Data: []byte("out")}, {Stream: StreamStderr, Data: []byte("err")}} {
+						chunk, err := stream.Next()
+						require.NoError(t, err)
+						require.Equal(t, want, *chunk)
+					}
+					_, err = stream.Next()
+					require.ErrorIs(t, err, io.EOF)
+					code, err := stream.ExitCode()
+					require.NoError(t, err)
+					require.Equal(t, 42, code)
+				} else {
+					result, err := client.Run(ctx, "default", "sandbox", command, opts)
+					require.NoError(t, err)
+					require.Equal(t, &ExecResult{Stdout: []byte("out"), Stderr: []byte("err"), ExitCode: 42}, result)
+				}
+
+				mock.mu.Lock()
+				defer mock.mu.Unlock()
+				if !tc.bidi {
+					require.Empty(t, mock.receivedInputs)
+					require.Equal(t, 1<<20, proto.Size(mock.lastExecRequest))
+					require.True(t, bytes.Equal(payload, mock.lastExecRequest.GetStdin()))
+					return
+				}
+				require.Nil(t, mock.lastExecRequest)
+				require.NotEmpty(t, mock.receivedInputs)
+				wantStart := proto.CloneOf(request)
+				wantStart.Stdin = nil
+				require.True(t, proto.Equal(wantStart, mock.receivedInputs[0].GetStart()))
+				var received []byte
+				for _, frame := range mock.receivedInputs[1:] {
+					require.NotEmpty(t, frame.GetStdin())
+					require.LessOrEqual(t, len(frame.GetStdin()), 4<<10)
+					received = append(received, frame.GetStdin()...)
+				}
+				require.True(t, bytes.Equal(payload, received))
+			})
+		}
+	}
+}
+
+func TestExecStdinLimitBeforeResolution(t *testing.T) {
+	client := &execClient{}
+	opts := ExecOptions{Stdin: make([]byte, 4<<20+1)}
+	_, runErr := client.Run(t.Context(), "default", "sandbox", []string{"cat"}, opts)
+	_, streamErr := client.Stream(t.Context(), "default", "sandbox", []string{"cat"}, opts)
+	for _, err := range []error{runErr, streamErr} {
+		require.True(t, IsInvalidArgument(err), "got %v", err)
+		require.ErrorContains(t, err, "4194305")
+		require.ErrorContains(t, err, "4194304")
+	}
+}
+
+func TestExecStartMessageLimitBeforeResolution(t *testing.T) {
+	client := &execClient{}
+	opts := ExecOptions{
+		Env:   map[string]string{"K": strings.Repeat("x", 1<<20)},
+		Stdin: []byte("input"),
+	}
+	result, runErr := client.Run(t.Context(), "default", "sandbox", []string{"cat"}, opts)
+	require.Nil(t, result)
+	stream, streamErr := client.Stream(t.Context(), "default", "sandbox", []string{"cat"}, opts)
+	require.Nil(t, stream)
+	for _, err := range []error{runErr, streamErr} {
+		require.True(t, IsInvalidArgument(err), "got %v", err)
+		require.ErrorContains(t, err, "start message size")
+		require.ErrorContains(t, err, "1048576-byte limit")
+	}
+}
+
+func TestExecPipedStdinChecksStatusAfterExit(t *testing.T) {
+	mock := &mockExecServer{
+		interactiveEvents: []*pb.ExecSandboxEvent{
+			{Payload: &pb.ExecSandboxEvent_Exit{Exit: &pb.ExecSandboxExit{}}},
+		},
+		interactiveWaitEOF:  true,
+		interactiveFinalErr: status.Error(codes.Unavailable, "final status failed"),
+	}
+	client, cleanup := setupExecTest(t, mock)
+	defer cleanup()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	opts := ExecOptions{Stdin: make([]byte, 1<<20)}
+	_, err := client.Run(ctx, "default", "sandbox", []string{"cat"}, opts)
+	require.True(t, IsUnavailable(err), "got %v", err)
+	require.ErrorContains(t, err, "final status failed")
+
+	stream, err := client.Stream(ctx, "default", "sandbox", []string{"cat"}, opts)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, stream.Close()) }()
+	_, err = stream.Next()
+	require.True(t, IsUnavailable(err), "got %v", err)
+	require.ErrorContains(t, err, "final status failed")
+}
+
+func TestExecPipedStdinEmpty(t *testing.T) {
+	// Public calls with empty stdin use the single-request path. Exercise the
+	// piped sender directly to check that it closes stdin without any frames.
+	mock := &mockExecServer{
+		interactiveEvents: []*pb.ExecSandboxEvent{
+			{Payload: &pb.ExecSandboxEvent_Exit{Exit: &pb.ExecSandboxExit{}}},
+		},
+		interactiveWaitEOF: true,
+	}
+	client, cleanup := setupExecTest(t, mock)
+	defer cleanup()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	start := &pb.ExecSandboxInput{Payload: &pb.ExecSandboxInput_Start{Start: &pb.ExecSandboxRequest{Sandbox: "sandbox", Command: []string{"cat"}}}}
+	stream, err := client.openPipedExec(ctx, cancel, "", start, nil)
+	require.NoError(t, err)
+	event, err := stream.Recv()
+	require.NoError(t, err)
+	require.NotNil(t, event.GetExit())
+	_, err = stream.Recv()
+	require.ErrorIs(t, err, io.EOF)
+	mock.mu.Lock()
+	defer mock.mu.Unlock()
+	require.Len(t, mock.receivedInputs, 1)
+}
+
+func TestExecPipedStdinStreamsOutputBeforeInputEOF(t *testing.T) {
+	resumeInput := make(chan struct{})
+	payload := bytes.Repeat([]byte("x"), 4<<20)
+	// The 64 KiB receive window prevents the sender from finishing until
+	// the client sees stdout and lets the mock drain the rest of stdin.
+	mock := &mockExecServer{
+		interactiveWaitInput:   true,
+		interactiveResumeInput: resumeInput,
+		interactiveWaitEOF:     true,
+		interactiveEvents:      []*pb.ExecSandboxEvent{exitEvent()},
+	}
+	client, cleanup := setupExecTest(t, mock)
+	defer cleanup()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	stream, err := client.Stream(ctx, "default", "sandbox", []string{"cat"}, ExecOptions{Stdin: payload})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, stream.Close()) }()
+
+	chunk, err := stream.Next()
+	require.NoError(t, err)
+	require.Equal(t, StreamStdout, chunk.Stream)
+	require.Equal(t, payload[:execStdinFrame], chunk.Data)
+	close(resumeInput)
+
+	code, err := stream.ExitCode()
+	require.NoError(t, err)
+	require.Zero(t, code)
+}
+
+func TestExecPipedStdinReportsEarlyExit(t *testing.T) {
+	mock := &mockExecServer{
+		interactiveEvents: []*pb.ExecSandboxEvent{
+			{Payload: &pb.ExecSandboxEvent_Stdout{Stdout: &pb.ExecSandboxStdout{Data: []byte("x")}}},
+			{Payload: &pb.ExecSandboxEvent_Exit{Exit: &pb.ExecSandboxExit{}}},
+		},
+		interactiveWaitInput: true,
+		interactiveStopInput: true,
+	}
+	client, cleanup := setupExecTest(t, mock)
+	defer cleanup()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	opts := ExecOptions{Stdin: bytes.Repeat([]byte("x"), 4<<20)}
+	result, runErr := client.Run(ctx, "default", "sandbox", []string{"head", "-c", "1"}, opts)
+	require.Nil(t, result)
+
+	stream, err := client.Stream(ctx, "default", "sandbox", []string{"head", "-c", "1"}, opts)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, stream.Close()) }()
+	chunk, err := stream.Next()
+	require.NoError(t, err)
+	require.Equal(t, StreamStdout, chunk.Stream)
+	require.Equal(t, []byte("x"), chunk.Data)
+	chunk, nextErr := stream.Next()
+	require.Nil(t, chunk)
+	for _, err := range []error{runErr, nextErr} {
+		require.True(t, IsConflict(err), "got %v", err)
+		require.ErrorContains(t, err, "of 4194304 bytes")
+		require.ErrorContains(t, err, "may have received partial input")
+		require.NotErrorIs(t, err, io.EOF)
+	}
+	code, err := stream.ExitCode()
+	require.True(t, IsConflict(err), "got %v", err)
+	require.Equal(t, -1, code)
+}
+
+func TestExecPipedStdinCancelsOnEventAfterExit(t *testing.T) {
+	mock := &mockExecServer{
+		interactiveEvents:    []*pb.ExecSandboxEvent{exitEvent(), exitEvent()},
+		interactiveStopInput: true,
+		interactiveCancelled: make(chan struct{}),
+	}
+	client, cleanup := setupExecTest(t, mock)
+	defer cleanup()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	stream, err := client.Stream(ctx, "default", "sandbox", []string{"cat"}, ExecOptions{Stdin: make([]byte, 4<<20)})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, stream.Close()) }()
+
+	_, err = stream.Next()
+	require.ErrorContains(t, err, "received event after exit")
+	select {
+	case <-mock.interactiveCancelled:
+	case <-ctx.Done():
+		t.Fatal("RPC remained open after an invalid event")
+	}
+}
 
 func TestExecRun(t *testing.T) {
 	mock := newMockExecServer()
