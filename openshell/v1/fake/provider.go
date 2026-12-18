@@ -5,6 +5,7 @@ package fake
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
@@ -111,7 +112,8 @@ func (c *fakeProviderClient) Get(_ context.Context, workspace, name string) (*ty
 	return c.store.Get(workspace, name)
 }
 
-// List returns a lazy pager over providers. Filtering is not implemented.
+// List returns a lazy pager over providers, keeping only those whose labels
+// match every key=value pair in LabelSelector.
 func (c *fakeProviderClient) List(workspace string, opts ...v1.ListOptions) (*v1.Pager[*types.Provider], error) {
 	if c.closedFunc() {
 		return nil, &types.StatusError{Code: types.ErrorUnavailable, Message: "client is closed"}
@@ -121,9 +123,16 @@ func (c *fakeProviderClient) List(workspace string, opts ...v1.ListOptions) (*v1
 		options = opts[0]
 	}
 	items := c.store.List(workspace)
-	if len(opts) > 0 && opts[0].AllWorkspaces {
+	if options.AllWorkspaces {
 		items = c.store.ListAll()
 	}
+	selector, err := parseSimpleLabelSelector(options.LabelSelector)
+	if err != nil {
+		return nil, err
+	}
+	items = slices.DeleteFunc(items, func(p *types.Provider) bool {
+		return !labelsMatchSelector(p.Labels, selector)
+	})
 	return newSlicePager(items, options.PageSize, options.PageToken)
 }
 

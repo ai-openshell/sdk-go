@@ -60,6 +60,11 @@ providers, err = client.Providers().ListAll(ctx, "default", v1.ListOptions{
     PageSize: 10,
 })
 
+// Only providers whose labels match every key=value pair
+runtimeProviders, err := client.Providers().ListAll(ctx, "default", v1.ListOptions{
+    LabelSelector: "team=runtime,env=dev",
+})
+
 // Platform Admin only: list across all workspaces
 allProviders, err := client.Providers().ListAll(ctx, "", v1.ListOptions{
     AllWorkspaces: true,

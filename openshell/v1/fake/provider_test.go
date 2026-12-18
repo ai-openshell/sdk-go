@@ -100,6 +100,42 @@ func TestProvider_List(t *testing.T) {
 	assert.Len(t, list, 2)
 }
 
+func TestProvider_ListFiltersByLabelSelector(t *testing.T) {
+	pc := newTestProviderClient()
+	ctx := context.Background()
+
+	_, _ = pc.Create(ctx, "default", &types.Provider{
+		Name: "openai", Type: "openai",
+		Labels: map[string]string{"team": "runtime", "env": "dev"},
+	})
+	_, _ = pc.Create(ctx, "default", &types.Provider{
+		Name: "anthropic", Type: "anthropic",
+		Labels: map[string]string{"team": "runtime", "env": "prod"},
+	})
+	_, _ = pc.Create(ctx, "default", &types.Provider{Name: "gitlab", Type: "gitlab"})
+	_, _ = pc.Create(ctx, "other", &types.Provider{
+		Name: "github", Type: "github",
+		Labels: map[string]string{"team": "runtime", "env": "dev"},
+	})
+
+	list, err := pc.ListAll(ctx, "default", types.ListOptions{LabelSelector: "team=runtime,env=dev"})
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.Equal(t, "openai", list[0].Name)
+
+	list, err = pc.ListAll(ctx, "", types.ListOptions{AllWorkspaces: true, LabelSelector: "env=dev"})
+	require.NoError(t, err)
+	names := make([]string, 0, len(list))
+	for _, p := range list {
+		names = append(names, p.Name)
+	}
+	assert.ElementsMatch(t, []string{"openai", "github"}, names)
+
+	_, err = pc.ListAll(ctx, "default", types.ListOptions{LabelSelector: "invalid"})
+	require.Error(t, err)
+	assert.True(t, types.IsInvalidArgument(err))
+}
+
 func TestProvider_Update(t *testing.T) {
 	pc := newTestProviderClient()
 	ctx := context.Background()

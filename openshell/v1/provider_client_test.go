@@ -228,6 +228,28 @@ func TestProviderListAll_SelectsAllWorkspaces(t *testing.T) {
 	assert.NotNil(t, mock.lastList.GetWorkspaceScope().GetAllWorkspaces())
 }
 
+func TestProviderList_SendsLabelSelector(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts ListOptions
+	}{
+		{name: "named workspace", opts: ListOptions{LabelSelector: "team=runtime,env=dev"}},
+		{name: "all workspaces", opts: ListOptions{LabelSelector: "team=runtime,env=dev", AllWorkspaces: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := newMockProviderServer()
+			client, cleanup := setupProviderTest(t, mock)
+			defer cleanup()
+
+			_, err := client.ListAll(context.Background(), "default", tc.opts)
+
+			require.NoError(t, err)
+			require.NotNil(t, mock.lastList)
+			assert.Equal(t, "team=runtime,env=dev", mock.lastList.GetLabelSelector())
+		})
+	}
+}
+
 func TestProviderUpdate(t *testing.T) {
 	mock := newMockProviderServer()
 	mock.providers["updatable"] = &dm.Provider{
