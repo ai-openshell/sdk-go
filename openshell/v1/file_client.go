@@ -6,6 +6,7 @@ package v1
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -25,6 +26,7 @@ type fileClient struct {
 type sshTransport interface {
 	available() bool
 	upload(ctx context.Context, session *pb.CreateSshSessionResponse, ssh SSHInterface, workspace, sandboxName, localPath, remotePath string) error
+	uploadArchive(ctx context.Context, session *pb.CreateSshSessionResponse, ssh SSHInterface, workspace, sandboxName, remoteDirectory string, archive io.Reader) error
 	download(ctx context.Context, session *pb.CreateSshSessionResponse, ssh SSHInterface, workspace, sandboxName, remotePath, localPath string) error
 }
 
@@ -79,6 +81,42 @@ func (f *fileClient) Upload(ctx context.Context, workspace, sandboxName string, 
 	}()
 
 	return f.transport.upload(ctx, session, f.ssh, workspace, sandboxName, localPath, remotePath)
+}
+
+func (f *fileClient) UploadArchive(ctx context.Context, workspace, sandboxName string, remoteDirectory string, archive io.Reader) error {
+	if !f.transport.available() {
+		return fmt.Errorf("upload archive: %w", ErrTransportNotAvailable)
+	}
+	if sandboxName == "" {
+		return &StatusError{Code: ErrorInvalidArgument, Message: "sandbox name must not be empty"}
+	}
+	if remoteDirectory == "" {
+		return &StatusError{Code: ErrorInvalidArgument, Message: "remote directory must not be empty"}
+	}
+	if archive == nil {
+		return &StatusError{Code: ErrorInvalidArgument, Message: "archive reader must not be nil"}
+	}
+	if _, err := f.sandboxes.Get(ctx, workspace, sandboxName); err != nil {
+		return err
+	}
+
+	session, err := f.client.CreateSshSession(ctx, &pb.CreateSshSessionRequest{
+		Sandbox:        sandboxName,
+		WorkspaceScope: namedWorkspaceScope(workspace),
+	})
+	if err != nil {
+		return converter.FromGRPCError(err)
+	}
+
+	defer func() {
+		revokeCtx, revokeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer revokeCancel()
+		_, _ = f.client.RevokeSshSession(revokeCtx, &pb.RevokeSshSessionRequest{
+			Token: session.GetToken(),
+		})
+	}()
+
+	return f.transport.uploadArchive(ctx, session, f.ssh, workspace, sandboxName, remoteDirectory, archive)
 }
 
 func (f *fileClient) Download(ctx context.Context, workspace, sandboxName string, remotePath string, localPath string) error {

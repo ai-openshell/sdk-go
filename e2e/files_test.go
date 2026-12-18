@@ -6,6 +6,8 @@
 package e2e
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -118,6 +120,41 @@ func TestFilesUploadAndDownload(t *testing.T) {
 	inner, err := os.ReadFile(filepath.Join(treeDir, "sub", "inner.txt"))
 	require.NoError(t, err)
 	require.Equal(t, "inner", string(inner))
+}
+
+func TestFilesUploadArchive(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	client, name := createFileSandbox(ctx, t)
+
+	var buf bytes.Buffer
+	writer := tar.NewWriter(&buf)
+	entries := []struct {
+		name string
+		mode int64
+		body []byte
+	}{
+		{".claude/skills/demo/SKILL.md", 0o644, []byte("# Demo\n")},
+		{".claude/plugins/demo/run.sh", 0o755, []byte("#!/bin/sh\n")},
+	}
+	for _, entry := range entries {
+		require.NoError(t, writer.WriteHeader(&tar.Header{
+			Name: entry.name, Mode: entry.mode, Size: int64(len(entry.body)), Typeflag: tar.TypeReg,
+		}))
+		_, err := writer.Write(entry.body)
+		require.NoError(t, err)
+	}
+	require.NoError(t, writer.Close())
+
+	require.NoError(t, client.Files().UploadArchive(ctx, "default", name, "/sandbox/work/archive", &buf))
+	for _, entry := range entries {
+		remote := "/sandbox/work/archive/" + entry.name
+		require.Equal(t, fmt.Sprintf("%s  %s\n", sha256Hex(entry.body), remote),
+			execSandbox(ctx, t, client, name, "sha256sum "+remote))
+	}
 }
 
 func TestFilesDownloadRefusesWorkspaceEscape(t *testing.T) {

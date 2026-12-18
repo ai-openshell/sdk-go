@@ -4,7 +4,9 @@
 package v1
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -24,6 +26,9 @@ type availableSSHTransport struct{}
 
 func (availableSSHTransport) available() bool { return true }
 func (availableSSHTransport) upload(context.Context, *pb.CreateSshSessionResponse, SSHInterface, string, string, string, string) error {
+	return nil
+}
+func (availableSSHTransport) uploadArchive(context.Context, *pb.CreateSshSessionResponse, SSHInterface, string, string, string, io.Reader) error {
 	return nil
 }
 func (availableSSHTransport) download(context.Context, *pb.CreateSshSessionResponse, SSHInterface, string, string, string, string) error {
@@ -110,6 +115,44 @@ func TestFileUpload(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "test-sandbox", mock.lastCreateReq.GetSandbox())
 	assert.Equal(t, 1, mock.createCallCount)
+}
+
+func TestFileUploadArchive(t *testing.T) {
+	mock := newMockFileServer()
+	mock.createResp = &pb.CreateSshSessionResponse{
+		SandboxId:   "sb-test-sandbox",
+		Token:       "session-token-123",
+		GatewayHost: "gateway.example.com",
+		GatewayPort: 2222,
+	}
+	mock.revokeResp = &pb.RevokeSshSessionResponse{Outcome: pb.DeletionOutcome_DELETION_OUTCOME_COMPLETED}
+	client, cleanup := setupFileTest(t, mock)
+	defer cleanup()
+
+	err := client.UploadArchive(context.Background(), "default", "test-sandbox", "/sandbox/work", bytes.NewReader([]byte("archive")))
+
+	require.NoError(t, err)
+	assert.Equal(t, "test-sandbox", mock.lastCreateReq.GetSandbox())
+	assert.Equal(t, 1, mock.createCallCount)
+	assert.Equal(t, 1, mock.revokeCallCount)
+}
+
+func TestFileUploadArchiveRejectsInvalidArguments(t *testing.T) {
+	mock := newMockFileServer()
+	client, cleanup := setupFileTest(t, mock)
+	defer cleanup()
+	ctx := context.Background()
+
+	for name, call := range map[string]func() error{
+		"empty sandbox":   func() error { return client.UploadArchive(ctx, "default", "", "/sandbox/work", bytes.NewReader(nil)) },
+		"empty directory": func() error { return client.UploadArchive(ctx, "default", "test-sandbox", "", bytes.NewReader(nil)) },
+		"nil archive":     func() error { return client.UploadArchive(ctx, "default", "test-sandbox", "/sandbox/work", nil) },
+	} {
+		err := call()
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), "must not be", name)
+	}
+	assert.Equal(t, 0, mock.createCallCount)
 }
 
 func TestFileTransfer_DefaultTransportIsAvailable(t *testing.T) {

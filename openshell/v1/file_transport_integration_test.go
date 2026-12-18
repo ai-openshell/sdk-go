@@ -199,7 +199,8 @@ func (c *countingReader) Read(p []byte) (int, error) {
 // uploadTunnel implements SSHInterface only for Tunnel: it dials the
 // in-process SSH server instead of the gateway relay.
 type uploadTunnel struct {
-	addr string
+	addr   string
+	tokens chan string
 }
 
 func (uploadTunnel) CreateSession(context.Context, string, string) (*types.SSHSession, error) {
@@ -211,6 +212,13 @@ func (uploadTunnel) RevokeSession(context.Context, string, string, ...DeleteOpti
 }
 
 func (t uploadTunnel) Tunnel(context.Context, string, string, uint32, ...TunnelOption) (io.ReadWriteCloser, error) {
+	return net.Dial("tcp", t.addr)
+}
+
+func (t uploadTunnel) tunnelWithToken(_ context.Context, _, _, token string, _ uint32, _ ...TunnelOption) (io.ReadWriteCloser, error) {
+	if t.tokens != nil {
+		t.tokens <- token
+	}
 	return net.Dial("tcp", t.addr)
 }
 
@@ -237,6 +245,88 @@ func TestUploadTransportSendsFile(t *testing.T) {
 	plan := <-server.plans
 	assert.Equal(t, "/sandbox/", plan.DestinationDirectory)
 	assert.Nil(t, plan.ExpectedDestination)
+}
+
+func TestUploadArchiveTransportReusesTheCallerSession(t *testing.T) {
+	dest := t.TempDir()
+	server := startUploadTestServer(t, dest, uploadKindMissing)
+	tokens := make(chan string, 1)
+	tunnel := uploadTunnel{addr: server.addr, tokens: tokens}
+
+	var archive bytes.Buffer
+	writer := tar.NewWriter(&archive)
+	require.NoError(t, writer.WriteHeader(&tar.Header{
+		Name: "entry.txt", Mode: 0o644, Size: 5, Typeflag: tar.TypeReg,
+	}))
+	_, err := writer.Write([]byte("hello"))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+
+	transport := &defaultSSHTransport{}
+	err = transport.uploadArchive(
+		context.Background(),
+		&pb.CreateSshSessionResponse{HostKeyFingerprint: server.fingerprint, Token: "session-token"},
+		tunnel, "default", "sandbox", "/sandbox/work", bytes.NewReader(archive.Bytes()),
+	)
+	require.NoError(t, err)
+	assert.Equal(t, "session-token", <-tokens)
+}
+
+func TestUploadArchiveTransportSendsArchive(t *testing.T) {
+	dest := t.TempDir()
+	server := startUploadTestServer(t, dest, uploadKindMissing)
+
+	var archive bytes.Buffer
+	writer := tar.NewWriter(&archive)
+	for _, entry := range []struct {
+		name string
+		mode int64
+		body string
+	}{
+		{".claude/skills/a/SKILL.md", 0o644, "# Skill\n"},
+		{".claude/plugins/p/run.sh", 0o755, "#!/bin/sh\n"},
+	} {
+		require.NoError(t, writer.WriteHeader(&tar.Header{
+			Name: entry.name, Mode: entry.mode, Size: int64(len(entry.body)), Typeflag: tar.TypeReg,
+		}))
+		_, err := writer.Write([]byte(entry.body))
+		require.NoError(t, err)
+	}
+	require.NoError(t, writer.Close())
+
+	transport := &defaultSSHTransport{}
+	err := transport.uploadArchive(
+		context.Background(),
+		&pb.CreateSshSessionResponse{HostKeyFingerprint: server.fingerprint},
+		uploadTunnel{addr: server.addr},
+		"default", "sandbox", "/sandbox/work", bytes.NewReader(archive.Bytes()),
+	)
+	require.NoError(t, err)
+
+	got, err := os.ReadFile(filepath.Join(dest, ".claude", "skills", "a", "SKILL.md"))
+	require.NoError(t, err)
+	assert.Equal(t, "# Skill\n", string(got))
+	got, err = os.ReadFile(filepath.Join(dest, ".claude", "plugins", "p", "run.sh"))
+	require.NoError(t, err)
+	assert.Equal(t, "#!/bin/sh\n", string(got))
+
+	plan := <-server.plans
+	assert.Equal(t, "/sandbox/work", plan.DestinationDirectory)
+	assert.Nil(t, plan.ExpectedDestination)
+}
+
+func TestUploadArchiveTransportRejectsHostKeyMismatch(t *testing.T) {
+	server := startUploadTestServer(t, t.TempDir(), uploadKindMissing)
+
+	transport := &defaultSSHTransport{}
+	err := transport.uploadArchive(
+		context.Background(),
+		&pb.CreateSshSessionResponse{HostKeyFingerprint: "SHA256:wrong"},
+		uploadTunnel{addr: server.addr},
+		"default", "sandbox", "/sandbox/work", bytes.NewReader(nil),
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not match")
 }
 
 func TestUploadTransportProbesAndRenames(t *testing.T) {

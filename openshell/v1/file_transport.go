@@ -75,11 +75,42 @@ func (*defaultSSHTransport) upload(
 	if err != nil {
 		return err
 	}
+	archive, waitTar := streamUploadTar(localPath, dest.tarName, info)
+	uploadErr := uploadArchiveToClient(ctx, client, dest, archive)
+	tarErr := waitTar()
+	if uploadErr != nil {
+		return uploadErr
+	}
+	if tarErr != nil {
+		return fmt.Errorf("upload: build archive: %w", tarErr)
+	}
+	return nil
+}
+
+// uploadArchive extracts archive into remoteDirectory in the sandbox.
+func (*defaultSSHTransport) uploadArchive(
+	ctx context.Context,
+	session *pb.CreateSshSessionResponse,
+	sshIface SSHInterface,
+	workspace, sandboxName, remoteDirectory string,
+	archive io.Reader,
+) error {
+	client, cleanup, err := connectSandboxSSH(ctx, sshIface, workspace, sandboxName, session, "upload")
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	return uploadArchiveToClient(ctx, client, uploadDestination{directory: remoteDirectory}, archive)
+}
+
+// uploadArchiveToClient streams archive through the supervisor's upload
+// subsystem into dest.directory. dest.expected is nil for archive uploads, so
+// no destination probe runs.
+func uploadArchiveToClient(ctx context.Context, client *ssh.Client, dest uploadDestination, archive io.Reader) error {
 	plan, err := encodeUploadPlan(dest)
 	if err != nil {
 		return err
 	}
-
 	upload, err := openUploadSubsystem(client)
 	if err != nil {
 		return err
@@ -97,7 +128,7 @@ func (*defaultSSHTransport) upload(
 		return fmt.Errorf("upload: wait for extraction: %w", err)
 	}
 
-	sent, err := streamUploadArchive(ctx, upload.channel, acks, localPath, dest.tarName, info)
+	sent, err := streamArchive(ctx, upload.channel, acks, archive)
 	if err != nil {
 		return err
 	}
@@ -486,6 +517,22 @@ func (*defaultSSHTransport) download(
 	}
 }
 
+// sessionTunnel opens the relay with an existing SSH session token.
+type sessionTunnel interface {
+	tunnelWithToken(ctx context.Context, workspace, sandboxName, token string, port uint32, opts ...TunnelOption) (io.ReadWriteCloser, error)
+}
+
+// openSandboxSSHRelay reuses the caller's SSH session when the interface
+// supports it, as the CLI does; test and custom interfaces fall back to Tunnel.
+func openSandboxSSHRelay(ctx context.Context, sshIface SSHInterface, workspace, sandboxName string, session *pb.CreateSshSessionResponse) (io.ReadWriteCloser, error) {
+	if token := session.GetToken(); token != "" {
+		if st, ok := sshIface.(sessionTunnel); ok {
+			return st.tunnelWithToken(ctx, workspace, sandboxName, token, 22)
+		}
+	}
+	return sshIface.Tunnel(ctx, workspace, sandboxName, 22)
+}
+
 func connectSandboxSSH(
 	ctx context.Context,
 	sshIface SSHInterface,
@@ -493,7 +540,7 @@ func connectSandboxSSH(
 	session *pb.CreateSshSessionResponse,
 	operation string,
 ) (*ssh.Client, func(), error) {
-	relay, err := sshIface.Tunnel(ctx, workspace, sandboxName, 22)
+	relay, err := openSandboxSSHRelay(ctx, sshIface, workspace, sandboxName, session)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: open sandbox SSH relay: %w", operation, err)
 	}
@@ -723,10 +770,11 @@ func encodeUploadPlan(dest uploadDestination) ([]byte, error) {
 	return append(line, '\n'), nil
 }
 
-// streamUploadArchive streams a single-file tar archive while respecting the
-// supervisor's credit window. The tar builder runs in a goroutine so a large
-// file never sits in memory.
-func streamUploadArchive(ctx context.Context, w io.Writer, acks *uploadAcks, localPath, name string, info os.FileInfo) (int64, error) {
+// streamUploadTar starts a goroutine that builds a single-file tar archive
+// into a pipe, so a large file never sits in memory. wait must be called after
+// streaming; it closes the pipe (unblocking an abandoned writer) and returns
+// the tar builder's error.
+func streamUploadTar(localPath, name string, info os.FileInfo) (io.Reader, func() error) {
 	pr, pw := io.Pipe()
 	tarErr := make(chan error, 1)
 	go func() {
@@ -734,18 +782,24 @@ func streamUploadArchive(ctx context.Context, w io.Writer, acks *uploadAcks, loc
 		_ = pw.CloseWithError(err)
 		tarErr <- err
 	}()
+	return pr, func() error {
+		_ = pr.Close()
+		return <-tarErr
+	}
+}
 
+// streamArchive copies archive to the upload subsystem while respecting the
+// supervisor's credit window.
+func streamArchive(ctx context.Context, w io.Writer, acks *uploadAcks, archive io.Reader) (int64, error) {
 	var sent int64
 	buf := make([]byte, uploadChunkBytes)
 	for {
-		n, readErr := pr.Read(buf)
+		n, readErr := archive.Read(buf)
 		if n > 0 {
 			if err := acks.waitWindow(ctx, sent, n); err != nil {
-				_ = pr.CloseWithError(err)
 				return sent, fmt.Errorf("upload: wait for archive credit: %w", err)
 			}
 			if _, err := w.Write(buf[:n]); err != nil {
-				_ = pr.CloseWithError(err)
 				return sent, fmt.Errorf("upload: write archive: %w", err)
 			}
 			sent += int64(n)
@@ -756,9 +810,6 @@ func streamUploadArchive(ctx context.Context, w io.Writer, acks *uploadAcks, loc
 		if readErr != nil {
 			return sent, fmt.Errorf("upload: read archive: %w", readErr)
 		}
-	}
-	if err := <-tarErr; err != nil {
-		return sent, fmt.Errorf("upload: build archive: %w", err)
 	}
 	return sent, nil
 }

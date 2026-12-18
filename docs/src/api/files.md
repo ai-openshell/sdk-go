@@ -2,8 +2,8 @@
 
 Accessor: `client.Files()`
 
-`FileInterface` transfers files over the gateway's sandbox SSH relay. Both
-`Upload` and `Download` are implemented.
+`FileInterface` transfers files over the gateway's sandbox SSH relay. `Upload`,
+`UploadArchive` and `Download` are implemented.
 
 Both operations resolve the sandbox and create a short-lived SSH session. The
 SDK verifies the sandbox host key against the fingerprint the gateway returns
@@ -31,11 +31,39 @@ Destination behavior matches the OpenShell CLI:
   file is placed inside it; if it is a file or missing, the file is written at
   that exact path.
 
-The local path must be a regular file. Directory uploads are not part of the
-`FileInterface` contract yet.
+The local path must be a regular file. Use `UploadArchive` to deliver several
+files or a directory tree in one transfer.
+
+## UploadArchive
+
+`UploadArchive` sends a caller-built tar archive through the supervisor's
+`openshell-upload-v1` subsystem and extracts it into a remote directory. It
+uses one SSH session, one upload channel and one extraction for the whole
+archive, so many small files do not pay a round trip each.
+
+```go
+archive, err := os.Open("./bundle.tar")
+if err != nil {
+    log.Fatal(err)
+}
+defer archive.Close()
+err = client.Files().UploadArchive(ctx, "default", "sandbox-123", "/sandbox/work", archive)
+if err != nil {
+    log.Fatal(err)
+}
+```
+
+- The archive must be an uncompressed tar stream; entries are extracted by the
+  supervisor's `tar` command into the destination directory (parent
+  directories are created as the archive requires).
+- The remote directory is created if it does not exist.
+- Entry paths are taken as given from the archive. The SDK does not inspect
+  them, so callers must include only safe relative paths.
+- No destination probe runs; the archive is always extracted under the named
+  directory.
 
 The sandbox supervisor must support `openshell-upload-v1`. Older supervisors
-reject the subsystem request with an upgrade error; the file is not sent.
+reject the subsystem request with an upgrade error; no bytes are sent.
 
 ## Download
 
