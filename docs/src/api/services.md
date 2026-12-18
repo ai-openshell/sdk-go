@@ -18,6 +18,25 @@ if err != nil {
 fmt.Printf("Service available at: %s\n", endpoint.URL)
 ```
 
+`URL` is the preferred address: `ApplicationURL` when the gateway has a
+configured application address, otherwise `GatewayURL`. Both are returned so a
+caller can show either; a configured address does not mean the service is
+ready yet.
+
+Pass `ExposeServiceOptions` to set how the gateway handles the service.
+`BackendHTTPVersion` selects the HTTP version on the loopback hop to the
+service; set `ServiceBackendHTTPVersionHTTP2` for an HTTP/2-only backend such as
+a gRPC server. Leave it zero for HTTP/1.1.
+
+```go
+endpoint, err := client.Services().Expose(ctx, "default", "my-sandbox", "grpc", 50051, false,
+    v1.ExposeServiceOptions{BackendHTTPVersion: v1.ServiceBackendHTTPVersionHTTP2})
+if err != nil {
+    log.Fatal(err)
+}
+fmt.Println(endpoint.GatewayURL, endpoint.BackendHTTPVersion)
+```
+
 ## List
 
 `List` returns a lazy pager over exposed services. Use `ListAll` to collect

@@ -1056,3 +1056,21 @@ func TestSandbox_SuspendAndResume(t *testing.T) {
 	_, err = sc.Resume(ctx, "default", "frozen")
 	require.Error(t, err, "resume requires Suspended")
 }
+
+func TestCopySandbox_DeepCopiesServiceURLMaps(t *testing.T) {
+	original := &types.Sandbox{
+		Name:                   "sb",
+		ServiceURLs:            map[string]string{"": "https://app.example.test/"},
+		ApplicationServiceURLs: map[string]string{"": "https://app.example.test/"},
+		GatewayServiceURLs:     map[string]string{"": "https://gw.example.test/sb/"},
+	}
+
+	cp := copySandbox(original)
+	cp.ServiceURLs[""] = "changed"
+	cp.ApplicationServiceURLs[""] = "changed"
+	cp.GatewayServiceURLs[""] = "changed"
+
+	assert.Equal(t, "https://app.example.test/", original.ServiceURLs[""])
+	assert.Equal(t, "https://app.example.test/", original.ApplicationServiceURLs[""])
+	assert.Equal(t, "https://gw.example.test/sb/", original.GatewayServiceURLs[""])
+}

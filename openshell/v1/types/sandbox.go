@@ -21,8 +21,17 @@ type Sandbox struct {
 	Spec                        SandboxSpec
 	Status                      SandboxStatus
 	// ServiceURLs is populated by create operations and keyed by service name.
-	// The empty key identifies the unnamed service.
+	// The empty key identifies the unnamed service. Each value is the
+	// preferred address: the application URL when one is configured,
+	// otherwise the gateway URL.
 	ServiceURLs map[string]string
+	// ApplicationServiceURLs holds the configured public application
+	// addresses for the same services, keyed like ServiceURLs. Populated by
+	// create operations.
+	ApplicationServiceURLs map[string]string
+	// GatewayServiceURLs holds the gateway-routed addresses for the same
+	// services, keyed like ServiceURLs. Populated by create operations.
+	GatewayServiceURLs map[string]string
 }
 
 // SandboxSpec holds the desired state of a sandbox.

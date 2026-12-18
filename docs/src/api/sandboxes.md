@@ -25,7 +25,9 @@ Create-time service exposures register loopback HTTP endpoints with the
 sandbox. Leave `Service` empty for the unnamed endpoint or set it to create a
 named endpoint. Routing begins when the sandbox is ready.
 `ServiceURLs` returns the routed URLs keyed by service name; the empty key is
-the unnamed endpoint.
+the unnamed endpoint. Each one is the preferred address. `ApplicationServiceURLs`
+and `GatewayServiceURLs` hold the configured application address and the
+gateway-routed address for the same services.
 
 Set `GPU: true` to request the active driver's default GPU assignment. Set
 `GPUCount` when the sandbox needs a specific GPU count; a non-nil `GPUCount`

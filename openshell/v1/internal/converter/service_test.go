@@ -19,14 +19,17 @@ func TestServiceEndpointFromProto(t *testing.T) {
 			Metadata: &dm.ObjectMeta{
 				Id: "svc-1",
 			},
-			SandboxId:         "sb-1",
-			Sandbox:           "my-sandbox",
-			Name:              "http-server",
-			TargetPort:        8080,
-			Domain:            true,
-			AuthorizationMode: pb.ServiceAuthorizationMode_SERVICE_AUTHORIZATION_MODE_BEARER_PASSTHROUGH,
+			SandboxId:          "sb-1",
+			Sandbox:            "my-sandbox",
+			Name:               "http-server",
+			TargetPort:         8080,
+			Domain:             true,
+			AuthorizationMode:  pb.ServiceAuthorizationMode_SERVICE_AUTHORIZATION_MODE_BEARER_PASSTHROUGH,
+			BackendHttpVersion: pb.ServiceBackendHttpVersion_SERVICE_BACKEND_HTTP_VERSION_HTTP2,
 		},
-		Url: "https://svc-1.example.com",
+		Url:            "https://svc-1.apps.example.com:8443",
+		ApplicationUrl: "https://svc-1.apps.example.com:8443",
+		GatewayUrl:     "https://gw.example.com/sandboxes/my-sandbox/services/http-server",
 	}
 
 	se := ServiceEndpointFromProto(resp)
@@ -39,7 +42,48 @@ func TestServiceEndpointFromProto(t *testing.T) {
 	assert.Equal(t, uint32(8080), se.TargetPort)
 	assert.True(t, se.Domain)
 	assert.Equal(t, v1.ServiceAuthorizationModeBearerPassthrough, se.AuthorizationMode)
-	assert.Equal(t, "https://svc-1.example.com", se.URL)
+	assert.Equal(t, v1.ServiceBackendHTTPVersionHTTP2, se.BackendHTTPVersion)
+	assert.Equal(t, "https://svc-1.apps.example.com:8443", se.URL)
+	assert.Equal(t, "https://svc-1.apps.example.com:8443", se.ApplicationURL)
+	assert.Equal(t, "https://gw.example.com/sandboxes/my-sandbox/services/http-server", se.GatewayURL)
+}
+
+func TestServiceEndpointFromProto_UnspecifiedBackendIsHTTP1(t *testing.T) {
+	se := ServiceEndpointFromProto(&pb.ServiceEndpointResponse{
+		Endpoint: &pb.ServiceEndpoint{Name: "web"},
+	})
+
+	require.NotNil(t, se)
+	assert.Equal(t, v1.ServiceBackendHTTPVersionHTTP1, se.BackendHTTPVersion)
+}
+
+func TestServiceBackendHTTPVersionToProto(t *testing.T) {
+	tests := []struct {
+		in   v1.ServiceBackendHTTPVersion
+		want pb.ServiceBackendHttpVersion
+	}{
+		{0, pb.ServiceBackendHttpVersion_SERVICE_BACKEND_HTTP_VERSION_UNSPECIFIED},
+		{v1.ServiceBackendHTTPVersionHTTP1, pb.ServiceBackendHttpVersion_SERVICE_BACKEND_HTTP_VERSION_HTTP1},
+		{v1.ServiceBackendHTTPVersionHTTP2, pb.ServiceBackendHttpVersion_SERVICE_BACKEND_HTTP_VERSION_HTTP2},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, ServiceBackendHTTPVersionToProto(tt.in))
+	}
+}
+
+func TestServiceBackendHTTPVersionFromProto(t *testing.T) {
+	tests := []struct {
+		in   pb.ServiceBackendHttpVersion
+		want v1.ServiceBackendHTTPVersion
+	}{
+		{pb.ServiceBackendHttpVersion_SERVICE_BACKEND_HTTP_VERSION_UNSPECIFIED, v1.ServiceBackendHTTPVersionHTTP1},
+		{pb.ServiceBackendHttpVersion_SERVICE_BACKEND_HTTP_VERSION_HTTP1, v1.ServiceBackendHTTPVersionHTTP1},
+		{pb.ServiceBackendHttpVersion_SERVICE_BACKEND_HTTP_VERSION_HTTP2, v1.ServiceBackendHTTPVersionHTTP2},
+		{pb.ServiceBackendHttpVersion(99), v1.ServiceBackendHTTPVersion(99)},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, ServiceBackendHTTPVersionFromProto(tt.in))
+	}
 }
 
 func TestServiceEndpointFromProto_NilEndpoint(t *testing.T) {
@@ -80,14 +124,17 @@ func TestServiceEndpointFromProto_Nil(t *testing.T) {
 
 func TestServiceEndpointToProto(t *testing.T) {
 	se := &v1.ServiceEndpoint{
-		ID:                "svc-1",
-		SandboxID:         "sb-1",
-		Sandbox:           "my-sandbox",
-		Name:              "http-server",
-		TargetPort:        8080,
-		Domain:            true,
-		AuthorizationMode: v1.ServiceAuthorizationModeBearerPassthrough,
-		URL:               "https://svc-1.example.com",
+		ID:                 "svc-1",
+		SandboxID:          "sb-1",
+		Sandbox:            "my-sandbox",
+		Name:               "http-server",
+		TargetPort:         8080,
+		Domain:             true,
+		AuthorizationMode:  v1.ServiceAuthorizationModeBearerPassthrough,
+		BackendHTTPVersion: v1.ServiceBackendHTTPVersionHTTP2,
+		URL:                "https://svc-1.example.com",
+		ApplicationURL:     "https://svc-1.example.com",
+		GatewayURL:         "https://gw.example.com/svc-1",
 	}
 
 	resp := ServiceEndpointToProto(se)
@@ -102,7 +149,10 @@ func TestServiceEndpointToProto(t *testing.T) {
 	assert.Equal(t, uint32(8080), resp.Endpoint.TargetPort)
 	assert.True(t, resp.Endpoint.Domain)
 	assert.Equal(t, pb.ServiceAuthorizationMode_SERVICE_AUTHORIZATION_MODE_BEARER_PASSTHROUGH, resp.Endpoint.AuthorizationMode)
+	assert.Equal(t, pb.ServiceBackendHttpVersion_SERVICE_BACKEND_HTTP_VERSION_HTTP2, resp.Endpoint.BackendHttpVersion)
 	assert.Equal(t, "https://svc-1.example.com", resp.Url)
+	assert.Equal(t, "https://svc-1.example.com", resp.ApplicationUrl)
+	assert.Equal(t, "https://gw.example.com/svc-1", resp.GatewayUrl)
 }
 
 func TestServiceEndpointToProto_Nil(t *testing.T) {
@@ -112,14 +162,17 @@ func TestServiceEndpointToProto_Nil(t *testing.T) {
 
 func TestServiceEndpointRoundTrip(t *testing.T) {
 	original := &v1.ServiceEndpoint{
-		ID:                "svc-rt",
-		SandboxID:         "sb-rt",
-		Sandbox:           "round-trip",
-		Name:              "web",
-		TargetPort:        9090,
-		Domain:            false,
-		AuthorizationMode: v1.ServiceAuthorizationModeBearerPassthrough,
-		URL:               "http://localhost:9090",
+		ID:                 "svc-rt",
+		SandboxID:          "sb-rt",
+		Sandbox:            "round-trip",
+		Name:               "web",
+		TargetPort:         9090,
+		Domain:             false,
+		AuthorizationMode:  v1.ServiceAuthorizationModeBearerPassthrough,
+		BackendHTTPVersion: v1.ServiceBackendHTTPVersionHTTP2,
+		URL:                "http://localhost:9090",
+		ApplicationURL:     "https://web.apps.example.com",
+		GatewayURL:         "http://localhost:9090",
 	}
 
 	proto := ServiceEndpointToProto(original)
@@ -133,5 +186,5 @@ func TestServiceEndpointRoundTrip(t *testing.T) {
 	assert.Equal(t, original.TargetPort, back.TargetPort)
 	assert.Equal(t, original.Domain, back.Domain)
 	assert.Equal(t, original.AuthorizationMode, back.AuthorizationMode)
-	assert.Equal(t, original.URL, back.URL)
+	assert.Equal(t, original, back)
 }

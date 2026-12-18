@@ -24,13 +24,14 @@ import (
 
 type mockServiceServer struct {
 	pb.UnimplementedOpenShellServer
-	mu        sync.Mutex
-	endpoints map[string]*pb.ServiceEndpointResponse // key: "sandbox/service"
-	exposeErr error
-	getErr    error
-	listErr   error
-	deleteErr error
-	lastList  *pb.ListServicesRequest
+	mu         sync.Mutex
+	endpoints  map[string]*pb.ServiceEndpointResponse // key: "sandbox/service"
+	exposeErr  error
+	getErr     error
+	listErr    error
+	deleteErr  error
+	lastList   *pb.ListServicesRequest
+	lastExpose *pb.ExposeServiceRequest
 }
 
 func newMockServiceServer() *mockServiceServer {
@@ -46,6 +47,7 @@ func serviceKey(sandbox, service string) string {
 func (s *mockServiceServer) ExposeService(_ context.Context, req *pb.ExposeServiceRequest) (*pb.ServiceEndpointResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.lastExpose = req
 	if s.exposeErr != nil {
 		return nil, s.exposeErr
 	}
@@ -55,15 +57,18 @@ func (s *mockServiceServer) ExposeService(_ context.Context, req *pb.ExposeServi
 			Metadata: &dm.ObjectMeta{
 				Id: "ep-" + req.GetName(),
 			},
-			Sandbox:           req.GetSandbox(),
-			Name:              req.GetName(),
-			TargetPort:        req.GetTargetPort(),
-			Domain:            req.GetDomain(),
-			AuthorizationMode: req.GetAuthorizationMode(),
+			Sandbox:            req.GetSandbox(),
+			Name:               req.GetName(),
+			TargetPort:         req.GetTargetPort(),
+			Domain:             req.GetDomain(),
+			AuthorizationMode:  req.GetAuthorizationMode(),
+			BackendHttpVersion: req.GetBackendHttpVersion(),
 		},
+		GatewayUrl: "https://gw.example.com/" + req.GetSandbox() + "/" + req.GetName(),
 	}
 	if req.GetDomain() {
 		resp.Url = "https://" + req.GetName() + ".example.com"
+		resp.ApplicationUrl = resp.Url
 	}
 
 	s.endpoints[serviceKey(req.GetSandbox(), req.GetName())] = resp
@@ -170,6 +175,35 @@ func TestServiceExpose(t *testing.T) {
 	assert.True(t, ep.Domain)
 	assert.Equal(t, ServiceAuthorizationModeBearerPassthrough, ep.AuthorizationMode)
 	assert.Equal(t, "https://api.example.com", ep.URL)
+	assert.Equal(t, "https://api.example.com", ep.ApplicationURL)
+	assert.Equal(t, "https://gw.example.com/web-app/api", ep.GatewayURL)
+	assert.Equal(t, ServiceBackendHTTPVersionHTTP1, ep.BackendHTTPVersion)
+	assert.Equal(t, pb.ServiceBackendHttpVersion_SERVICE_BACKEND_HTTP_VERSION_UNSPECIFIED, mock.lastExpose.GetBackendHttpVersion())
+}
+
+func TestServiceExpose_BackendHTTP2(t *testing.T) {
+	mock := newMockServiceServer()
+	client, cleanup := setupServiceTest(t, mock)
+	defer cleanup()
+
+	ep, err := client.Expose(
+		context.Background(),
+		"default",
+		"web-app",
+		"grpc",
+		50051,
+		false,
+		ExposeServiceOptions{BackendHTTPVersion: ServiceBackendHTTPVersionHTTP2},
+	)
+
+	require.NoError(t, err)
+	require.NotNil(t, ep)
+	require.NotNil(t, mock.lastExpose)
+	assert.Equal(t, pb.ServiceBackendHttpVersion_SERVICE_BACKEND_HTTP_VERSION_HTTP2, mock.lastExpose.GetBackendHttpVersion())
+	assert.Equal(t, pb.ServiceAuthorizationMode_SERVICE_AUTHORIZATION_MODE_STRIP, mock.lastExpose.GetAuthorizationMode())
+	assert.Equal(t, ServiceBackendHTTPVersionHTTP2, ep.BackendHTTPVersion)
+	assert.Empty(t, ep.ApplicationURL)
+	assert.Equal(t, "https://gw.example.com/web-app/grpc", ep.GatewayURL)
 }
 
 func TestServiceExpose_NoDomain(t *testing.T) {

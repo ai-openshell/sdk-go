@@ -17,7 +17,9 @@ func ServiceEndpointFromProto(resp *pb.ServiceEndpointResponse) *types.ServiceEn
 	}
 
 	result := &types.ServiceEndpoint{
-		URL: resp.GetUrl(),
+		URL:            resp.GetUrl(),
+		ApplicationURL: resp.GetApplicationUrl(),
+		GatewayURL:     resp.GetGatewayUrl(),
 	}
 
 	if ep := resp.GetEndpoint(); ep != nil {
@@ -27,6 +29,7 @@ func ServiceEndpointFromProto(resp *pb.ServiceEndpointResponse) *types.ServiceEn
 		result.TargetPort = ep.GetTargetPort()
 		result.Domain = ep.GetDomain()
 		result.AuthorizationMode = serviceAuthorizationModeFromProto(ep.GetAuthorizationMode())
+		result.BackendHTTPVersion = ServiceBackendHTTPVersionFromProto(ep.GetBackendHttpVersion())
 
 		if m := ep.GetMetadata(); m != nil {
 			result.ID = m.GetId()
@@ -49,14 +52,17 @@ func ServiceEndpointToProto(se *types.ServiceEndpoint) *pb.ServiceEndpointRespon
 				Id:        se.ID,
 				Workspace: se.Workspace,
 			},
-			SandboxId:         se.SandboxID,
-			Sandbox:           se.Sandbox,
-			Name:              se.Name,
-			TargetPort:        se.TargetPort,
-			Domain:            se.Domain,
-			AuthorizationMode: serviceAuthorizationModeToProto(se.AuthorizationMode),
+			SandboxId:          se.SandboxID,
+			Sandbox:            se.Sandbox,
+			Name:               se.Name,
+			TargetPort:         se.TargetPort,
+			Domain:             se.Domain,
+			AuthorizationMode:  serviceAuthorizationModeToProto(se.AuthorizationMode),
+			BackendHttpVersion: ServiceBackendHTTPVersionToProto(se.BackendHTTPVersion),
 		},
-		Url: se.URL,
+		Url:            se.URL,
+		ApplicationUrl: se.ApplicationURL,
+		GatewayUrl:     se.GatewayURL,
 	}
 }
 
@@ -72,4 +78,21 @@ func serviceAuthorizationModeFromProto(mode pb.ServiceAuthorizationMode) types.S
 		return types.ServiceAuthorizationModeBearerPassthrough
 	}
 	return types.ServiceAuthorizationModeStrip
+}
+
+// ServiceBackendHTTPVersionToProto converts an SDK backend HTTP version to its
+// proto enum. The zero value becomes UNSPECIFIED so the gateway applies its
+// default.
+func ServiceBackendHTTPVersionToProto(version types.ServiceBackendHTTPVersion) pb.ServiceBackendHttpVersion {
+	return pb.ServiceBackendHttpVersion(version)
+}
+
+// ServiceBackendHTTPVersionFromProto converts a proto backend HTTP version to
+// the SDK type. UNSPECIFIED resolves to HTTP/1.1, the version the gateway uses
+// when none is set; values this SDK does not know pass through unchanged.
+func ServiceBackendHTTPVersionFromProto(version pb.ServiceBackendHttpVersion) types.ServiceBackendHTTPVersion {
+	if version == pb.ServiceBackendHttpVersion_SERVICE_BACKEND_HTTP_VERSION_UNSPECIFIED {
+		return types.ServiceBackendHTTPVersionHTTP1
+	}
+	return types.ServiceBackendHTTPVersion(version)
 }
