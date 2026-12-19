@@ -2241,8 +2241,12 @@ type SandboxConfigSnapshot struct {
 	// Explicit application ingress allowlist. Absent means no app routes.
 	ServiceRoutes  []*SandboxServiceRoute `protobuf:"bytes,18,rep,name=service_routes,json=serviceRoutes,proto3" json:"service_routes,omitempty"`
 	CapturedLabels map[string]string      `protobuf:"bytes,19,rep,name=captured_labels,json=capturedLabels,proto3" json:"captured_labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// EXPERIMENTAL: Whether this sandbox may have child sandboxes. See
+	// `GetSandboxConfigResponse.child_sandboxes_enabled`. This field and its
+	// behavior may change or be removed.
+	ChildSandboxesEnabled bool `protobuf:"varint,20,opt,name=child_sandboxes_enabled,json=childSandboxesEnabled,proto3" json:"child_sandboxes_enabled,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *SandboxConfigSnapshot) Reset() {
@@ -2408,6 +2412,13 @@ func (x *SandboxConfigSnapshot) GetCapturedLabels() map[string]string {
 	return nil
 }
 
+func (x *SandboxConfigSnapshot) GetChildSandboxesEnabled() bool {
+	if x != nil {
+		return x.ChildSandboxesEnabled
+	}
+	return false
+}
+
 // Response containing effective sandbox settings and policy, projected from
 // the SandboxConfigSnapshot that push supervisors receive.
 type GetSandboxConfigResponse struct {
@@ -2462,8 +2473,14 @@ type GetSandboxConfigResponse struct {
 	// supervisor records as tags of the sandbox container. Empty when it
 	// captures none.
 	CapturedLabels map[string]string `protobuf:"bytes,19,rep,name=captured_labels,json=capturedLabels,proto3" json:"captured_labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// EXPERIMENTAL: Whether this sandbox may have child sandboxes: the gateway
+	// has child sandboxes on and this sandbox is not itself a child. The
+	// supervisor serves `openshell.local/mcp` only while this is true, and
+	// otherwise treats that name like any other host. False also covers older
+	// gateways. This field and its behavior may change or be removed.
+	ChildSandboxesEnabled bool `protobuf:"varint,20,opt,name=child_sandboxes_enabled,json=childSandboxesEnabled,proto3" json:"child_sandboxes_enabled,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *GetSandboxConfigResponse) Reset() {
@@ -2627,6 +2644,13 @@ func (x *GetSandboxConfigResponse) GetCapturedLabels() map[string]string {
 		return x.CapturedLabels
 	}
 	return nil
+}
+
+func (x *GetSandboxConfigResponse) GetChildSandboxesEnabled() bool {
+	if x != nil {
+		return x.ChildSandboxesEnabled
+	}
+	return false
 }
 
 // Experimental: gateway-declared service installed by a supervisor; this does
@@ -3022,8 +3046,7 @@ const file_sandbox_proto_rawDesc = "" +
 	"\x05value\"\x86\x01\n" +
 	"\x10EffectiveSetting\x128\n" +
 	"\x05value\x18\x01 \x01(\v2\".openshell.sandbox.v1.SettingValueR\x05value\x128\n" +
-	"\x05scope\x18\x02 \x01(\x0e2\".openshell.sandbox.v1.SettingScopeR\x05scope\"\xd7\n" +
-	"\n" +
+	"\x05scope\x18\x02 \x01(\x0e2\".openshell.sandbox.v1.SettingScopeR\x05scope\"\x8f\v\n" +
 	"\x15SandboxConfigSnapshot\x12;\n" +
 	"\x06policy\x18\x01 \x01(\v2#.openshell.sandbox.v1.SandboxPolicyR\x06policy\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\rR\aversion\x12\x1f\n" +
@@ -3045,14 +3068,14 @@ const file_sandbox_proto_rawDesc = "" +
 	"\x13configuration_error\x18\x10 \x01(\tR\x12configurationError\x12+\n" +
 	"\x11settings_revision\x18\x11 \x01(\x04R\x10settingsRevision\x12P\n" +
 	"\x0eservice_routes\x18\x12 \x03(\v2).openshell.sandbox.v1.SandboxServiceRouteR\rserviceRoutes\x12h\n" +
-	"\x0fcaptured_labels\x18\x13 \x03(\v2?.openshell.sandbox.v1.SandboxConfigSnapshot.CapturedLabelsEntryR\x0ecapturedLabels\x1ac\n" +
+	"\x0fcaptured_labels\x18\x13 \x03(\v2?.openshell.sandbox.v1.SandboxConfigSnapshot.CapturedLabelsEntryR\x0ecapturedLabels\x126\n" +
+	"\x17child_sandboxes_enabled\x18\x14 \x01(\bR\x15childSandboxesEnabled\x1ac\n" +
 	"\rSettingsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12<\n" +
 	"\x05value\x18\x02 \x01(\v2&.openshell.sandbox.v1.EffectiveSettingR\x05value:\x028\x01\x1aA\n" +
 	"\x13CapturedLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xe0\n" +
-	"\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x98\v\n" +
 	"\x18GetSandboxConfigResponse\x12;\n" +
 	"\x06policy\x18\x01 \x01(\v2#.openshell.sandbox.v1.SandboxPolicyR\x06policy\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\rR\aversion\x12\x1f\n" +
@@ -3074,7 +3097,8 @@ const file_sandbox_proto_rawDesc = "" +
 	"\x19configuration_instance_id\x18\x0f \x01(\tR\x17configurationInstanceId\x12+\n" +
 	"\x11settings_revision\x18\x11 \x01(\x04R\x10settingsRevision\x12P\n" +
 	"\x0eservice_routes\x18\x12 \x03(\v2).openshell.sandbox.v1.SandboxServiceRouteR\rserviceRoutes\x12k\n" +
-	"\x0fcaptured_labels\x18\x13 \x03(\v2B.openshell.sandbox.v1.GetSandboxConfigResponse.CapturedLabelsEntryR\x0ecapturedLabels\x1ac\n" +
+	"\x0fcaptured_labels\x18\x13 \x03(\v2B.openshell.sandbox.v1.GetSandboxConfigResponse.CapturedLabelsEntryR\x0ecapturedLabels\x126\n" +
+	"\x17child_sandboxes_enabled\x18\x14 \x01(\bR\x15childSandboxesEnabled\x1ac\n" +
 	"\rSettingsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12<\n" +
 	"\x05value\x18\x02 \x01(\v2&.openshell.sandbox.v1.EffectiveSettingR\x05value:\x028\x01\x1aA\n" +
