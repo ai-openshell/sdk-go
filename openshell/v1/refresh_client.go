@@ -5,6 +5,8 @@ package v1
 
 import (
 	"context"
+	"slices"
+	"strings"
 
 	"github.com/ai-openshell/sdk-go/openshell/v1/internal/converter"
 	pb "github.com/ai-openshell/sdk-go/proto/openshellv1"
@@ -37,6 +39,12 @@ func (r *refreshClient) GetStatus(ctx context.Context, workspace, provider, cred
 }
 
 func (r *refreshClient) Configure(ctx context.Context, workspace string, config *RefreshConfig) (*RefreshStatus, error) {
+	if config == nil {
+		return nil, &StatusError{Code: ErrorInvalidArgument, Message: "refresh config must not be nil"}
+	}
+	if err := checkMaterialSecretKeys(config); err != nil {
+		return nil, err
+	}
 	req := converter.RefreshConfigToProto(config)
 	req.WorkspaceScope = namedWorkspaceScope(workspace)
 	resp, err := r.client.ConfigureProviderRefresh(ctx, req)
@@ -81,4 +89,25 @@ func (r *refreshClient) Delete(ctx context.Context, workspace, provider, credent
 		return nil, converter.FromGRPCError(err)
 	}
 	return &DeletionResult{Outcome: DeletionOutcome(resp.GetOutcome())}, nil
+}
+
+// checkMaterialSecretKeys refuses a MaterialSecrets key that SecretMaterialKeys
+// does not list. The gateway refuses it too, but a gateway that predates
+// MaterialSecrets drops the field and would configure the refresh without the
+// secret material, so the SDK checks before sending.
+func checkMaterialSecretKeys(config *RefreshConfig) error {
+	keys := make([]string, 0, len(config.MaterialSecrets))
+	for key := range config.MaterialSecrets {
+		if !slices.Contains(config.SecretMaterialKeys, key) {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	slices.Sort(keys)
+	return &StatusError{
+		Code:    ErrorInvalidArgument,
+		Message: "material_secrets keys must also be listed in secret_material_keys: " + strings.Join(keys, ", "),
+	}
 }
