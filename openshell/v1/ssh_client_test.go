@@ -170,6 +170,9 @@ func (m *mockSandboxResolver) AttachProvider(_ context.Context, _, _, _ string, 
 func (m *mockSandboxResolver) DetachProvider(_ context.Context, _, _, _ string, _ uint64) (*DetachProviderResult, error) {
 	return nil, nil
 }
+func (m *mockSandboxResolver) GetProviderStatus(_ context.Context, _, _, _, _ string) (*ProviderReadinessStatus, error) {
+	return nil, nil
+}
 func (m *mockSandboxResolver) ListProviders(_, _ string, _ ...ListOptions) (*Pager[*Provider], error) {
 	return nil, nil
 }

@@ -892,6 +892,33 @@ func (c *fakeSandboxClient) DetachProvider(_ context.Context, workspace, sandbox
 	}, nil
 }
 
+// GetProviderStatus reports a provider attached to the sandbox as ready. It
+// returns NotFound when the sandbox does not exist or the provider is not
+// attached.
+func (c *fakeSandboxClient) GetProviderStatus(_ context.Context, workspace, sandboxName, providerName, receiptID string) (*types.ProviderReadinessStatus, error) {
+	if c.closedFunc() {
+		return nil, &types.StatusError{Code: types.ErrorUnavailable, Message: "client is closed"}
+	}
+
+	sb, err := c.store.Get(workspace, sandboxName)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range sb.Spec.Providers {
+		if p == providerName {
+			return &types.ProviderReadinessStatus{
+				Receipt: &types.ProviderMutationReceipt{
+					ReceiptID: receiptID,
+					Provider:  providerName,
+					Workspace: workspace,
+				},
+				State: types.ProviderReadinessStateReady,
+			}, nil
+		}
+	}
+	return nil, &types.StatusError{Code: types.ErrorNotFound, Message: "provider " + providerName + " is not attached to sandbox " + sandboxName}
+}
+
 // GetLogs returns Unimplemented — fake log retrieval is not yet supported.
 func (c *fakeSandboxClient) GetLogs(_ context.Context, _, _ string, _ ...v1.LogOption) (*types.LogResult, error) {
 	if c.closedFunc() {

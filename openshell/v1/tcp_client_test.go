@@ -1018,6 +1018,9 @@ func (r *flippableResolver) AttachProvider(context.Context, string, string, stri
 func (r *flippableResolver) DetachProvider(context.Context, string, string, string, uint64) (*DetachProviderResult, error) {
 	panic("not implemented")
 }
+func (r *flippableResolver) GetProviderStatus(context.Context, string, string, string, string) (*ProviderReadinessStatus, error) {
+	panic("not implemented")
+}
 func (r *flippableResolver) ListProviders(string, string, ...ListOptions) (*Pager[*Provider], error) {
 	panic("not implemented")
 }

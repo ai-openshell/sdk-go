@@ -52,6 +52,9 @@ func (r *stubSandboxResolver) AttachProvider(context.Context, string, string, st
 func (r *stubSandboxResolver) DetachProvider(context.Context, string, string, string, uint64) (*DetachProviderResult, error) {
 	panic("not implemented")
 }
+func (r *stubSandboxResolver) GetProviderStatus(context.Context, string, string, string, string) (*ProviderReadinessStatus, error) {
+	panic("not implemented")
+}
 func (r *stubSandboxResolver) ListProviders(string, string, ...ListOptions) (*Pager[*Provider], error) {
 	panic("not implemented")
 }

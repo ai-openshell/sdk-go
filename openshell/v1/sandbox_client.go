@@ -288,6 +288,19 @@ func (s *sandboxClient) DetachProvider(ctx context.Context, workspace, sandboxNa
 	}, nil
 }
 
+func (s *sandboxClient) GetProviderStatus(ctx context.Context, workspace, sandboxName, providerName, receiptID string) (*ProviderReadinessStatus, error) {
+	resp, err := s.client.GetSandboxProviderStatus(ctx, &pb.GetSandboxProviderStatusRequest{
+		Sandbox:        sandboxName,
+		Provider:       providerName,
+		ReceiptId:      receiptID,
+		WorkspaceScope: namedWorkspaceScope(workspace),
+	})
+	if err != nil {
+		return nil, converter.FromGRPCError(err)
+	}
+	return converter.ProviderReadinessStatusFromProto(resp.GetStatus()), nil
+}
+
 func (s *sandboxClient) ListProviders(workspace, sandboxName string, opts ...ListOptions) (*Pager[*Provider], error) {
 	pageSize, err := listPageSize(opts)
 	if err != nil {

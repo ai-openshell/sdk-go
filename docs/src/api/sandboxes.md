@@ -243,6 +243,21 @@ result, err := client.Sandboxes().DetachProvider(ctx,
 fmt.Println(result.Detached) // true if actually detached
 ```
 
+## GetProviderStatus
+
+Reports whether a provider mutation has reached the sandbox. Pass the receipt ID of the mutation to inspect. `State` is one of `persisted`, `pending`, `ready`, `withheld`, `revoked`, `failed`, or `superseded`, and `Reason` explains a state that is not ready.
+
+```go
+status, err := client.Sandboxes().GetProviderStatus(ctx,
+    "default", "my-sandbox",
+    "openai",
+    receiptID,
+)
+fmt.Println(status.State, status.Reason)
+```
+
+The fake client reports an attached provider as `ready` and returns `NotFound` otherwise.
+
 ## ListProviders
 
 Lists all providers currently attached to a sandbox.

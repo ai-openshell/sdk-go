@@ -63,6 +63,20 @@ type AttachProviderResult = types.AttachProviderResult
 // DetachProviderResult holds the result of detaching a provider from a sandbox.
 type DetachProviderResult = types.DetachProviderResult
 
+// ProviderReadinessStatus reports whether a provider mutation reached a sandbox.
+type ProviderReadinessStatus = types.ProviderReadinessStatus
+
+// ProviderReadinessState values.
+const (
+	ProviderReadinessStatePersisted  = types.ProviderReadinessStatePersisted
+	ProviderReadinessStatePending    = types.ProviderReadinessStatePending
+	ProviderReadinessStateReady      = types.ProviderReadinessStateReady
+	ProviderReadinessStateWithheld   = types.ProviderReadinessStateWithheld
+	ProviderReadinessStateRevoked    = types.ProviderReadinessStateRevoked
+	ProviderReadinessStateFailed     = types.ProviderReadinessStateFailed
+	ProviderReadinessStateSuperseded = types.ProviderReadinessStateSuperseded
+)
+
 // LogLine represents a single log entry from a sandbox.
 type LogLine = types.LogLine
 
@@ -111,6 +125,9 @@ type SandboxInterface interface {
 	Delete(ctx context.Context, workspace, name string, opts ...DeleteOptions) (*DeletionResult, error)
 	AttachProvider(ctx context.Context, workspace, sandboxName, providerName string, expectedResourceVersion uint64) (*AttachProviderResult, error)
 	DetachProvider(ctx context.Context, workspace, sandboxName, providerName string, expectedResourceVersion uint64) (*DetachProviderResult, error)
+	// GetProviderStatus reports whether the provider mutation named by
+	// receiptID has reached the sandbox.
+	GetProviderStatus(ctx context.Context, workspace, sandboxName, providerName, receiptID string) (*ProviderReadinessStatus, error)
 	// ListProviders returns a lazy pager over providers attached to a sandbox.
 	ListProviders(workspace, sandboxName string, opts ...ListOptions) (*Pager[*Provider], error)
 	// ListAllProviders exhausts ListProviders for callers that need every provider.
