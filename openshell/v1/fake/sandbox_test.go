@@ -1056,3 +1056,19 @@ func TestSandbox_SuspendAndResume(t *testing.T) {
 	_, err = sc.Resume(ctx, "default", "frozen")
 	require.Error(t, err, "resume requires Suspended")
 }
+
+func TestSandboxRootfsTarStaging(t *testing.T) {
+	ctx := t.Context()
+	client := NewClient()
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	staging := client.SandboxRootfsTarStaging()
+
+	slot, err := staging.BeginRootfsTarStaging(ctx, "test-workspace", "rootfs.tar", 1024)
+	assert.Nil(t, slot)
+	assert.True(t, types.IsUnimplemented(err), "%v", err)
+
+	require.NoError(t, client.Close())
+	slot, err = staging.BeginRootfsTarStaging(ctx, "test-workspace", "rootfs.tar", 1024)
+	assert.Nil(t, slot)
+	assert.True(t, types.IsUnavailable(err), "%v", err)
+}

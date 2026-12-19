@@ -909,6 +909,14 @@ func (c *fakeSandboxClient) WatchLogs(_ context.Context, _, _ string, _ ...v1.Wa
 	return nil, &types.StatusError{Code: types.ErrorUnimplemented, Message: "WatchLogs not implemented in fake client"}
 }
 
+// BeginRootfsTarStaging returns Unimplemented because it requires a gateway-owned staging directory.
+func (c *fakeSandboxClient) BeginRootfsTarStaging(_ context.Context, _, _ string, _ uint64) (*types.RootfsTarStaging, error) {
+	if c.closedFunc() {
+		return nil, &types.StatusError{Code: types.ErrorUnavailable, Message: "client is closed"}
+	}
+	return nil, &types.StatusError{Code: types.ErrorUnimplemented, Message: "BeginRootfsTarStaging not implemented in fake client"}
+}
+
 // ListProviders returns a pager over stub Provider objects attached to the
 // sandbox. The returned providers contain only the Name field, since the fake
 // client does not maintain a full provider registry per sandbox.

@@ -139,6 +139,18 @@ type SandboxLogsWatchInterface interface {
 	WatchLogs(ctx context.Context, workspace, name string, opts ...WatchLogsOptions) (WatchInterface[*WatchLogEvent], error)
 }
 
+// RootfsTarStaging describes a gateway-issued staging slot for a local rootfs tar archive.
+type RootfsTarStaging = types.RootfsTarStaging
+
+// SandboxRootfsTarStagingInterface allocates staging slots for sandbox creation.
+type SandboxRootfsTarStagingInterface interface {
+	// BeginRootfsTarStaging allocates a slot in a named workspace. fileName is
+	// the archive's base name, and sizeBytes is its size in bytes. The caller
+	// writes the archive to the returned path on the gateway's filesystem.
+	// SDK retry policies do not replay this mutation.
+	BeginRootfsTarStaging(ctx context.Context, workspace, fileName string, sizeBytes uint64) (*RootfsTarStaging, error)
+}
+
 // SandboxTemplateCreateInterface defines additive sandbox creation from named
 // workload templates without widening SandboxInterface.
 type SandboxTemplateCreateInterface interface {

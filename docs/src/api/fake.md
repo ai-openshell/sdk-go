@@ -100,6 +100,7 @@ additive concrete-client accessors such as `SandboxTemplates()`:
 | `Sandboxes()` | `SandboxInterface` | Full CRUD, Watch, WaitReady |
 | `SandboxUpdates()` | `SandboxUpdatesInterface` | [Returns Unimplemented](sandbox-updates.md) |
 | `SandboxTemplates()` | `SandboxTemplateInterface` | Full CRUD |
+| `SandboxRootfsTarStaging()` | `SandboxRootfsTarStagingInterface` | Returns `Unimplemented` because staging requires the gateway filesystem |
 | `Providers()` | `ProviderInterface` | Full CRUD, Ensure |
 | `Secrets()` | `SecretInterface` | Create, Get, filtered List, Update and Delete with version checks; Create checks and normalizes refresh endpoints as the gateway does; Delete never refuses a referenced secret, since the fake does not track refresh references |
 | `Workspaces()` | `WorkspaceInterface` | Full CRUD, Members |
