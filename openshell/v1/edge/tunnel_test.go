@@ -4,6 +4,7 @@
 package edge
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
@@ -11,15 +12,24 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"runtime"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
+	pb "github.com/ai-openshell/sdk-go/proto/openshellv1"
 	"github.com/coder/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
 )
 
 // echoWSHandler accepts a WebSocket connection and echoes every binary
@@ -115,12 +125,11 @@ func TestNewTunnelProxy_ValidURL(t *testing.T) {
 	require.NotNil(t, tp)
 	defer func() { _ = tp.Close() }()
 
-	// Addr() must return a non-empty, dialable address.
+	// Addr() identifies this tunnel to SDK clients.
 	addr := tp.Addr()
 	assert.NotEmpty(t, addr)
 
-	// Verify the address is dialable.
-	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	conn, err := tp.DialContext(t.Context())
 	require.NoError(t, err)
 	_ = conn.Close()
 }
@@ -171,18 +180,129 @@ func TestNewTunnelProxy_TokenNotInError(t *testing.T) {
 
 // --- Test: Addr ---
 
-func TestTunnelProxy_Addr_Dialable(t *testing.T) {
+func TestTunnelProxy_AddrIsProcessLocal(t *testing.T) {
+	const targetEnv = "OPENSHELL_TEST_FOREIGN_TUNNEL_TARGET"
+	if target := os.Getenv(targetEnv); target != "" {
+		_, err := v1.NewClient(v1.Config{Address: target})
+		require.ErrorContains(t, err, "another process")
+		return
+	}
 	_, wsURL := startEchoServer(t)
 
 	tp, err := NewTunnelProxy(wsURL, "tok")
 	require.NoError(t, err)
 	defer func() { _ = tp.Close() }()
 
-	addr := tp.Addr()
-	host, port, err := net.SplitHostPort(addr)
+	conn, err := net.DialTimeout("tcp", tp.Addr(), time.Second)
+	if conn != nil {
+		_ = conn.Close()
+	}
+	require.Error(t, err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestTunnelProxy_AddrIsProcessLocal$")
+	cmd.Env = append(os.Environ(), targetEnv+"="+tp.Addr())
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+}
+
+type tunnelHealthServer struct {
+	pb.UnimplementedOpenShellServer
+}
+
+func (tunnelHealthServer) Health(context.Context, *pb.HealthRequest) (*pb.HealthResponse, error) {
+	return &pb.HealthResponse{Status: pb.ServiceStatus_SERVICE_STATUS_HEALTHY}, nil
+}
+
+func TestTunnelProxy_GRPCClients(t *testing.T) {
+	backend := bufconn.Listen(1024 * 1024)
+	server := grpc.NewServer()
+	pb.RegisterOpenShellServer(server, tunnelHealthServer{})
+	go func() { _ = server.Serve(backend) }()
+	t.Cleanup(server.Stop)
+
+	edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie, err := r.Cookie("CF_Authorization")
+		if err != nil || cookie.Value != "test-edge" || r.Header.Get("cf-access-jwt-assertion") != cookie.Value {
+			http.Error(w, "token required", http.StatusForbidden)
+			return
+		}
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = ws.CloseNow() }()
+		conn, err := backend.DialContext(r.Context())
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		stream := websocket.NetConn(r.Context(), ws, websocket.MessageBinary)
+		go func() {
+			_, _ = io.Copy(conn, stream)
+			_ = conn.Close()
+		}()
+		_, _ = io.Copy(stream, conn)
+	}))
+	t.Cleanup(edge.Close)
+
+	tp, err := NewTunnelProxy("ws"+edge.URL[len("http"):], "test-edge")
 	require.NoError(t, err)
-	assert.NotEmpty(t, host)
-	assert.NotEmpty(t, port)
+	t.Cleanup(func() { _ = tp.Close() })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	client, err := v1.NewClient(v1.Config{Address: "http://" + tp.Addr()})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	result, err := client.Health().Check(ctx)
+	require.NoError(t, err)
+	assert.True(t, result.Healthy)
+
+	opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials()), nil}
+	raw, err := tp.NewGRPCClient(opts[:1]...)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = raw.Close() })
+	assert.Nil(t, opts[1], "the tunnel must not change shared dial options")
+	reply, err := pb.NewOpenShellClient(raw).Health(ctx, &pb.HealthRequest{})
+	require.NoError(t, err)
+	assert.Equal(t, pb.ServiceStatus_SERVICE_STATUS_HEALTHY, reply.GetStatus())
+
+	withoutDialer, err := grpc.NewClient(tp.Addr(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = withoutDialer.Close() })
+	_, err = pb.NewOpenShellClient(withoutDialer).Health(ctx, &pb.HealthRequest{})
+	require.ErrorContains(t, err, "empty target")
+	assert.Equal(t, codes.Unavailable, status.Code(err))
+}
+
+func TestTunnelProxy_DialContext_CanceledAndClosed(t *testing.T) {
+	_, wsURL := startEchoServer(t)
+	tp, err := NewTunnelProxy(wsURL, "tok")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tp.Close() })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = tp.DialContext(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+
+	other, err := NewTunnelProxy(wsURL, "other")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = other.Close() })
+	assert.NotEqual(t, tp.Addr(), other.Addr())
+
+	require.NoError(t, tp.Close())
+	_, err = tp.DialContext(t.Context())
+	require.ErrorIs(t, err, net.ErrClosed)
+	_, err = tp.NewGRPCClient(grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.Error(t, err)
+	_, err = v1.NewClient(v1.Config{Address: tp.Addr()})
+	require.Error(t, err)
+	client, err := v1.NewClient(v1.Config{Address: other.Addr()})
+	require.NoError(t, err)
+	require.NoError(t, client.Close())
 }
 
 // --- Test: Close on unused proxy ---
@@ -207,7 +327,7 @@ func TestTunnelProxy_Close_DrainsInFlight(t *testing.T) {
 	require.NoError(t, err)
 
 	// Establish a connection through the tunnel.
-	conn, err := net.DialTimeout("tcp", tp.Addr(), 2*time.Second)
+	conn, err := tp.DialContext(t.Context())
 	require.NoError(t, err)
 
 	// Send data through the tunnel and verify echo.
@@ -255,7 +375,7 @@ func TestTunnelProxy_Close_ForceClosesAfterTimeout(t *testing.T) {
 	require.NoError(t, err)
 
 	// Establish a connection that will be held open by the slow handler.
-	conn, err := net.DialTimeout("tcp", tp.Addr(), 2*time.Second)
+	conn, err := tp.DialContext(t.Context())
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
 
@@ -323,7 +443,7 @@ func TestTunnelProxy_GoroutineCleanup(t *testing.T) {
 	// Open several connections.
 	conns := make([]net.Conn, 5)
 	for i := range conns {
-		c, err := net.DialTimeout("tcp", tp.Addr(), 2*time.Second)
+		c, err := tp.DialContext(t.Context())
 		require.NoError(t, err)
 		_, _ = fmt.Fprintf(c, "msg-%d", i)
 		conns[i] = c
@@ -370,7 +490,7 @@ func TestTunnelProxy_ConcurrentStreams(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 
-			conn, err := net.DialTimeout("tcp", tp.Addr(), 2*time.Second)
+			conn, err := tp.DialContext(t.Context())
 			if err != nil {
 				errs <- fmt.Errorf("stream %d dial: %w", idx, err)
 				return
@@ -417,7 +537,7 @@ func TestTunnelProxy_TLSOption(t *testing.T) {
 	defer func() { _ = tp.Close() }()
 
 	// Verify we can communicate through the TLS tunnel.
-	conn, err := net.DialTimeout("tcp", tp.Addr(), 2*time.Second)
+	conn, err := tp.DialContext(t.Context())
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
 
@@ -442,7 +562,7 @@ func TestTunnelProxy_LoggerOption(t *testing.T) {
 	require.NoError(t, err)
 
 	// Open a connection to trigger log events.
-	conn, err := net.DialTimeout("tcp", tp.Addr(), 2*time.Second)
+	conn, err := tp.DialContext(t.Context())
 	require.NoError(t, err)
 
 	_, _ = conn.Write([]byte("log-test"))
@@ -482,7 +602,7 @@ func TestTunnelProxy_DataRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = tp.Close() }()
 
-	conn, err := net.DialTimeout("tcp", tp.Addr(), 2*time.Second)
+	conn, err := tp.DialContext(t.Context())
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
 

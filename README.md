@@ -162,11 +162,12 @@ import "github.com/ai-openshell/sdk-go/openshell/v1/edge"
 auth, err := edge.CloudflareAccess(base, os.Getenv("CF_ACCESS_TOKEN"))
 ```
 
-For gRPC behind edge proxies that reject HTTP/2, use the WebSocket tunnel:
+For gRPC behind edge proxies that reject HTTP/2, use the WebSocket tunnel.
+This example uses a gateway configured to authenticate at the edge.
 
 ```go
 tunnel, err := edge.NewTunnelProxy(
-    "wss://gateway.example.com/ws",
+    "wss://gateway.example.com/_ws_tunnel",
     os.Getenv("CF_ACCESS_TOKEN"),
 )
 if err != nil {
@@ -175,9 +176,7 @@ if err != nil {
 defer tunnel.Close()
 
 client, err := v1.NewClient(v1.Config{
-    Address: tunnel.Addr(),
-    Auth:    v1.StaticToken("my-token"),
-    TLS:     &v1.TLSConfig{Insecure: true}, // local tunnel, no TLS
+    Address: "http://" + tunnel.Addr(), // HTTP/2 inside the authenticated WebSocket
 })
 ```
 

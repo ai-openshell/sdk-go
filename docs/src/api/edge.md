@@ -43,11 +43,12 @@ auth, err := edge.CloudflareAccess(refreshAuth, cfToken)
 `TunnelProxy` bridges gRPC connections over a WebSocket tunnel for edge
 proxies that reject standard HTTP/2 POST requests. The tunnel carries
 its own edge token for proxy authentication, independent of the
-application-level auth provider.
+application-level auth provider. The tunnel opens a WebSocket for each
+in-process connection. Keep the tunnel open for the lifetime of the client.
 
 ```go
 tunnel, err := edge.NewTunnelProxy(
-    "wss://gateway.example.com/ws",
+    "wss://gateway.example.com/_ws_tunnel",
     os.Getenv("CF_ACCESS_TOKEN"),
 )
 if err != nil {
@@ -55,13 +56,19 @@ if err != nil {
 }
 defer tunnel.Close()
 
-auth := v1.StaticToken("my-gateway-token")
 client, err := v1.NewClient(v1.Config{
-    Address: tunnel.Addr(),
-    Auth:    auth,
-    TLS:     &v1.TLSConfig{Insecure: true}, // local tunnel
+    Address: "http://" + tunnel.Addr(), // HTTP/2 inside the authenticated WebSocket
 })
 ```
+
+This example uses a gateway configured to authenticate at the edge. For a
+destination serving TLS inside the tunnel, use `Address: tunnel.Addr()` with
+the usual SDK gateway TLS and auth settings.
+
+The target is valid only in the process that created the tunnel. For a direct
+grpc-go client, use `tunnel.NewGRPCClient(opts...)` with the same gRPC options
+you would pass to `grpc.NewClient`. For a raw byte stream, use
+`tunnel.DialContext(ctx)` in place of `net.Dial("tcp", tunnel.Addr())`.
 
 ## Functions
 
@@ -74,7 +81,9 @@ client, err := v1.NewClient(v1.Config{
 
 | Method | Description |
 |--------|-------------|
-| `Addr()` | Local listener address for gRPC client to dial |
+| `Addr()` | Process-local target for the SDK client |
+| `NewGRPCClient(opts...)` | Create a grpc-go client bound to this tunnel |
+| `DialContext(ctx)` | Open a byte stream through this tunnel |
 | `Close()` | Gracefully drain in-flight connections and shut down |
 
 ## TunnelOption

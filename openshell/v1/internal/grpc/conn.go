@@ -79,6 +79,9 @@ func NewConnection(address string, tlsCfg *TLSParams, auth credentials.PerRPCCre
 
 	opts = append(opts, options...)
 	opts = append(opts, grpc.WithDisableRetry())
+	if strings.HasPrefix(address, tunnelPrefix) {
+		return NewTunnelClient(address, opts...)
+	}
 	conn, err := grpc.NewClient(address, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("grpc connect: %w", err)
