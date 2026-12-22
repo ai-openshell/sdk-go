@@ -16,7 +16,9 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"google.golang.org/grpc"
 
+	internalgrpc "github.com/ai-openshell/sdk-go/openshell/v1/internal/grpc"
 	"github.com/ai-openshell/sdk-go/openshell/v1/internal/options"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 )
@@ -56,11 +58,10 @@ func WithCloseTimeout(d time.Duration) TunnelOption {
 }
 
 // TunnelProxy bridges gRPC connections over a WebSocket tunnel.
-// The gRPC client dials TunnelProxy.Addr() instead of the remote gateway.
-// Each accepted connection spawns a goroutine that dials the gateway over
-// WebSocket and copies data bidirectionally.
+// An SDK client in the same process can use Addr() as its target.
 type TunnelProxy struct {
-	listener     net.Listener
+	target       string
+	unregister   func()
 	gatewayURL   string
 	edgeToken    string
 	logger       types.Logger
@@ -73,10 +74,9 @@ type TunnelProxy struct {
 	mu        sync.Mutex
 	closing   bool
 	closeOnce sync.Once
-	closeErr  error
 }
 
-// NewTunnelProxy creates a tunnel proxy that forwards TCP connections
+// NewTunnelProxy creates a tunnel proxy that forwards in-process connections
 // through a WebSocket connection to gatewayURL. The edgeToken authenticates
 // with the edge proxy via Cloudflare Access headers on the WebSocket
 // handshake.
@@ -110,11 +110,6 @@ func NewTunnelProxy(gatewayURL, edgeToken string, opts ...TunnelOption) (*Tunnel
 	}
 	options.Apply(&cfg, opts)
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, fmt.Errorf("listen: %w", err)
-	}
-
 	ctx, cancel := context.WithCancel(context.Background())
 
 	var httpClient *http.Client
@@ -127,7 +122,6 @@ func NewTunnelProxy(gatewayURL, edgeToken string, opts ...TunnelOption) (*Tunnel
 	}
 
 	tp := &TunnelProxy{
-		listener:     listener,
 		gatewayURL:   gatewayURL,
 		edgeToken:    edgeToken,
 		logger:       cfg.logger,
@@ -137,9 +131,7 @@ func NewTunnelProxy(gatewayURL, edgeToken string, opts ...TunnelOption) (*Tunnel
 		cancel:       cancel,
 	}
 
-	// Start the accept loop.
-	tp.wg.Add(1)
-	go tp.acceptLoop()
+	tp.target, tp.unregister = internalgrpc.RegisterTunnel(tp.DialContext)
 
 	return tp, nil
 }
@@ -152,9 +144,32 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// Addr returns the local address the gRPC client should dial.
+// Addr returns the process-local gRPC target for v1.Config.Address.
+// For a direct grpc-go client, use NewGRPCClient.
 func (tp *TunnelProxy) Addr() string {
-	return tp.listener.Addr().String()
+	return tp.target
+}
+
+// NewGRPCClient creates a grpc-go client that dials through this tunnel.
+// Configure inner gateway credentials with the usual grpc.DialOptions.
+func (tp *TunnelProxy) NewGRPCClient(opts ...grpc.DialOption) (*grpc.ClientConn, error) {
+	return internalgrpc.NewTunnelClient(tp.target, opts...)
+}
+
+// DialContext opens an in-process byte stream through this tunnel.
+func (tp *TunnelProxy) DialContext(ctx context.Context) (net.Conn, error) {
+	tp.mu.Lock()
+	defer tp.mu.Unlock()
+	if tp.closing {
+		return nil, net.ErrClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	client, proxy := net.Pipe()
+	tp.wg.Add(1)
+	go tp.bridge(proxy)
+	return client, nil
 }
 
 // Close drains in-flight connections (up to the configured timeout,
@@ -165,10 +180,8 @@ func (tp *TunnelProxy) Close() error {
 	tp.closeOnce.Do(func() {
 		tp.mu.Lock()
 		tp.closing = true
+		tp.unregister()
 		tp.mu.Unlock()
-
-		// Stop accepting new connections.
-		tp.closeErr = tp.listener.Close()
 
 		// Wait for in-flight connections to drain, with a timeout.
 		done := make(chan struct{})
@@ -191,52 +204,23 @@ func (tp *TunnelProxy) Close() error {
 		// Always cancel to release the context tree.
 		tp.cancel()
 	})
-	return tp.closeErr
-}
-
-// acceptLoop runs in a goroutine. It accepts local TCP connections and
-// spawns a bridge goroutine for each one.
-func (tp *TunnelProxy) acceptLoop() {
-	defer tp.wg.Done()
-
-	for {
-		conn, err := tp.listener.Accept()
-		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
-				return
-			}
-			if tp.logger != nil {
-				tp.logger.Error(err, "tunnel accept error")
-			}
-			time.Sleep(10 * time.Millisecond)
-			continue
-		}
-
-		tp.mu.Lock()
-		if tp.closing {
-			tp.mu.Unlock()
-			_ = conn.Close()
-			return
-		}
-		tp.wg.Add(1)
-		tp.mu.Unlock()
-
-		if tp.logger != nil {
-			tp.logger.Debug("tunnel connection accepted", "remote", conn.RemoteAddr().String())
-		}
-
-		go tp.bridge(conn)
-	}
+	return nil
 }
 
 // bridge dials the gateway over WebSocket and copies data bidirectionally
-// between the local TCP connection and the WebSocket connection.
+// between the in-process connection and the WebSocket connection.
 func (tp *TunnelProxy) bridge(local net.Conn) {
 	defer tp.wg.Done()
 	defer func() { _ = local.Close() }()
 
 	ctx, cancel := context.WithCancel(tp.ctx)
 	defer cancel()
+	stop := context.AfterFunc(tp.ctx, func() { _ = local.Close() })
+	defer stop()
+
+	if tp.logger != nil {
+		tp.logger.Debug("tunnel connection accepted")
+	}
 
 	// Build WebSocket dial options with edge auth headers.
 	dialOpts := &websocket.DialOptions{

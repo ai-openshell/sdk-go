@@ -48,10 +48,11 @@
 // application-level auth provider.
 //
 // Create a tunnel proxy pointed at the gateway, then dial the proxy's
-// local address from the gRPC client:
+// process-local target from the SDK client. This example uses a gateway
+// configured to authenticate at the edge.
 //
 //	tunnel, err := edge.NewTunnelProxy(
-//	    "wss://gateway.example.com/ws",
+//	    "wss://gateway.example.com/_ws_tunnel",
 //	    os.Getenv("CF_ACCESS_TOKEN"),
 //	)
 //	if err != nil {
@@ -59,11 +60,8 @@
 //	}
 //	defer tunnel.Close()
 //
-//	auth := v1.StaticToken("my-gateway-token")
 //	client, err := v1.NewClient(v1.Config{
-//	    Address: tunnel.Addr(),
-//	    Auth:    auth,
-//	    TLS:     &v1.TLSConfig{Insecure: true}, // local tunnel
+//	    Address: "http://" + tunnel.Addr(), // HTTP/2 inside the WebSocket
 //	})
 //	if err != nil {
 //	    log.Fatal(err)
@@ -73,7 +71,7 @@
 // Use functional options to configure TLS, logging, and close timeout:
 //
 //	tunnel, err := edge.NewTunnelProxy(
-//	    "wss://gateway.example.com/ws",
+//	    "wss://gateway.example.com/_ws_tunnel",
 //	    cfToken,
 //	    edge.WithTunnelTLS(&tls.Config{RootCAs: customCertPool}),
 //	    edge.WithTunnelLogger(myLogger),
