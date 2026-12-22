@@ -8,6 +8,7 @@ import (
 
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 	pb "github.com/ai-openshell/sdk-go/proto/openshellv1"
+	sbv1 "github.com/ai-openshell/sdk-go/proto/sandboxv1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -100,8 +101,44 @@ func TestConverterCoversAllProtoFields_ProviderReadiness(t *testing.T) {
 	assertAllFieldsCovered(t, (&pb.ConfigUpdateOperation{}).ProtoReflect().Descriptor(), fieldSet{
 		"operation_id": true, "sandbox_id": true, "component": true, "state": true,
 		"outcome": true, "sanitized_error": true, "created_time": true,
-		"updated_time": true, "completed_time": true,
-	}, fieldSet{
-		"target_revision": true, // Revision internals are not part of the typed status yet.
+		"updated_time": true, "completed_time": true, "target_revision": true,
+	}, nil)
+	assertAllFieldsCovered(t, (&pb.ConfigSnapshotRevision{}).ProtoReflect().Descriptor(), fieldSet{
+		"sandbox_config": true, "provider_environment": true, "provider_target": true,
+	}, nil)
+	assertAllFieldsCovered(t, (&pb.SandboxConfigRevision{}).ProtoReflect().Descriptor(), fieldSet{
+		"config_revision": true, "policy_version": true, "policy_source": true,
+		"global_policy_version": true, "settings_revision": true,
+	}, nil)
+}
+
+func TestConfigSnapshotRevisionFromProto(t *testing.T) {
+	assert.Nil(t, configSnapshotRevisionFromProto(nil))
+
+	got := configSnapshotRevisionFromProto(&pb.ConfigSnapshotRevision{
+		Component: &pb.ConfigSnapshotRevision_SandboxConfig{SandboxConfig: &pb.SandboxConfigRevision{
+			ConfigRevision: 3, PolicySource: sbv1.PolicySource_POLICY_SOURCE_GLOBAL,
+		}},
 	})
+	require.NotNil(t, got.SandboxConfig)
+	assert.Equal(t, uint64(3), got.SandboxConfig.ConfigRevision)
+	assert.Equal(t, types.PolicySourceGlobal, got.SandboxConfig.PolicySource)
+
+	got = configSnapshotRevisionFromProto(&pb.ConfigSnapshotRevision{
+		Component: &pb.ConfigSnapshotRevision_ProviderEnvironment{ProviderEnvironment: 9},
+	})
+	require.NotNil(t, got.ProviderEnvironment)
+	assert.Equal(t, uint64(9), *got.ProviderEnvironment)
+
+	got = configSnapshotRevisionFromProto(&pb.ConfigSnapshotRevision{
+		Component: &pb.ConfigSnapshotRevision_ProviderTarget{ProviderTarget: &pb.ProviderDesiredIdentity{SandboxId: "sb1"}},
+	})
+	require.NotNil(t, got.ProviderTarget)
+	assert.Equal(t, "sb1", got.ProviderTarget.SandboxID)
+}
+
+func TestProviderReadinessStatusFromProto_UnknownEnum(t *testing.T) {
+	got := ProviderReadinessStatusFromProto(&pb.ProviderReadinessStatus{State: 42, Reason: 42})
+	assert.Equal(t, types.ProviderReadinessStateUnknown, got.State)
+	assert.Equal(t, types.ProviderReadinessReasonUnknown, got.Reason)
 }

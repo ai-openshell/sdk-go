@@ -126,7 +126,8 @@ type SandboxInterface interface {
 	AttachProvider(ctx context.Context, workspace, sandboxName, providerName string, expectedResourceVersion uint64) (*AttachProviderResult, error)
 	DetachProvider(ctx context.Context, workspace, sandboxName, providerName string, expectedResourceVersion uint64) (*DetachProviderResult, error)
 	// GetProviderStatus reports whether the provider mutation named by
-	// receiptID has reached the sandbox.
+	// receiptID has reached the sandbox. An empty receiptID reads the current
+	// state of providerName, and the gateway records an observe receipt.
 	GetProviderStatus(ctx context.Context, workspace, sandboxName, providerName, receiptID string) (*ProviderReadinessStatus, error)
 	// ListProviders returns a lazy pager over providers attached to a sandbox.
 	ListProviders(workspace, sandboxName string, opts ...ListOptions) (*Pager[*Provider], error)

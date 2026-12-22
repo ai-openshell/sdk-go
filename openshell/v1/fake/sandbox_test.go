@@ -700,17 +700,22 @@ func TestSandbox_GetProviderStatus(t *testing.T) {
 	sb, err := sc.Create(ctx, "default", "test-sb", &types.SandboxSpec{})
 	require.NoError(t, err)
 
-	_, err = sc.GetProviderStatus(ctx, "default", "test-sb", "openai", "r1")
-	require.Error(t, err)
-	assert.True(t, types.IsNotFound(err))
+	status, err := sc.GetProviderStatus(ctx, "default", "test-sb", "openai", "r1")
+	require.NoError(t, err)
+	assert.Equal(t, types.ProviderReadinessStateRevoked, status.State)
 
 	_, err = sc.AttachProvider(ctx, "default", "test-sb", "openai", sb.ResourceVersion)
 	require.NoError(t, err)
 
-	status, err := sc.GetProviderStatus(ctx, "default", "test-sb", "openai", "r1")
+	status, err = sc.GetProviderStatus(ctx, "default", "test-sb", "openai", "r1")
 	require.NoError(t, err)
 	assert.Equal(t, types.ProviderReadinessStateReady, status.State)
 	assert.Equal(t, "r1", status.Receipt.ReceiptID)
+
+	status, err = sc.GetProviderStatus(ctx, "default", "test-sb", "openai", "")
+	require.NoError(t, err)
+	assert.NotEmpty(t, status.Receipt.ReceiptID)
+	assert.Equal(t, types.ProviderMutationKindObserve, status.Receipt.Kind)
 }
 
 func TestSandbox_GetProviderStatus_SandboxNotFound(t *testing.T) {

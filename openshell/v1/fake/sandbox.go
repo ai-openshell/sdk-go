@@ -892,9 +892,9 @@ func (c *fakeSandboxClient) DetachProvider(_ context.Context, workspace, sandbox
 	}, nil
 }
 
-// GetProviderStatus reports a provider attached to the sandbox as ready. It
-// returns NotFound when the sandbox does not exist or the provider is not
-// attached.
+// GetProviderStatus reports an attached provider as ready and any other as
+// revoked. An empty receiptID returns a new observe receipt. It returns
+// NotFound when the sandbox does not exist.
 func (c *fakeSandboxClient) GetProviderStatus(_ context.Context, workspace, sandboxName, providerName, receiptID string) (*types.ProviderReadinessStatus, error) {
 	if c.closedFunc() {
 		return nil, &types.StatusError{Code: types.ErrorUnavailable, Message: "client is closed"}
@@ -904,19 +904,17 @@ func (c *fakeSandboxClient) GetProviderStatus(_ context.Context, workspace, sand
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range sb.Spec.Providers {
-		if p == providerName {
-			return &types.ProviderReadinessStatus{
-				Receipt: &types.ProviderMutationReceipt{
-					ReceiptID: receiptID,
-					Provider:  providerName,
-					Workspace: workspace,
-				},
-				State: types.ProviderReadinessStateReady,
-			}, nil
-		}
+
+	receipt := &types.ProviderMutationReceipt{ReceiptID: receiptID, Provider: providerName, Workspace: workspace}
+	if receiptID == "" {
+		receipt.ReceiptID = fmt.Sprintf("observe-%s-%s-%d", sandboxName, providerName, time.Now().UnixNano())
+		receipt.Kind = types.ProviderMutationKindObserve
 	}
-	return nil, &types.StatusError{Code: types.ErrorNotFound, Message: "provider " + providerName + " is not attached to sandbox " + sandboxName}
+	state := types.ProviderReadinessStateRevoked
+	if slices.Contains(sb.Spec.Providers, providerName) {
+		state = types.ProviderReadinessStateReady
+	}
+	return &types.ProviderReadinessStatus{Receipt: receipt, State: state}, nil
 }
 
 // GetLogs returns Unimplemented — fake log retrieval is not yet supported.

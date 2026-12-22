@@ -13,6 +13,7 @@ const (
 	ProviderMutationKindDetach  ProviderMutationKind = "detach"
 	ProviderMutationKindUpdate  ProviderMutationKind = "update"
 	ProviderMutationKindObserve ProviderMutationKind = "observe"
+	ProviderMutationKindUnknown ProviderMutationKind = "unknown"
 )
 
 // ProviderReadinessState is where a provider mutation stands on the sandbox.
@@ -27,6 +28,7 @@ const (
 	ProviderReadinessStateRevoked    ProviderReadinessState = "revoked"
 	ProviderReadinessStateFailed     ProviderReadinessState = "failed"
 	ProviderReadinessStateSuperseded ProviderReadinessState = "superseded"
+	ProviderReadinessStateUnknown    ProviderReadinessState = "unknown"
 )
 
 // ProviderReadinessReason explains a provider readiness state.
@@ -49,6 +51,7 @@ const (
 	ProviderReadinessReasonCredentialExpired       ProviderReadinessReason = "credential_expired"
 	ProviderReadinessReasonLocalPolicy             ProviderReadinessReason = "local_policy"
 	ProviderReadinessReasonSnapshotMismatch        ProviderReadinessReason = "snapshot_mismatch"
+	ProviderReadinessReasonUnknown                 ProviderReadinessReason = "unknown"
 )
 
 // ConfigComponent names the part of sandbox configuration an operation changes.
@@ -58,6 +61,7 @@ type ConfigComponent string
 const (
 	ConfigComponentSandboxConfig       ConfigComponent = "sandbox_config"
 	ConfigComponentProviderEnvironment ConfigComponent = "provider_environment"
+	ConfigComponentUnknown             ConfigComponent = "unknown"
 )
 
 // ConfigUpdateOperationState is the lifecycle state of a configuration update.
@@ -71,6 +75,7 @@ const (
 	ConfigUpdateOperationStateFailed     ConfigUpdateOperationState = "failed"
 	ConfigUpdateOperationStateSuperseded ConfigUpdateOperationState = "superseded"
 	ConfigUpdateOperationStateCancelled  ConfigUpdateOperationState = "cancelled"
+	ConfigUpdateOperationStateUnknown    ConfigUpdateOperationState = "unknown"
 )
 
 // ConfigApplyOutcome is what the supervisor did with a configuration update.
@@ -86,6 +91,7 @@ const (
 	ConfigApplyOutcomeFailedRetainedLastKnownGood ConfigApplyOutcome = "failed_retained_last_known_good"
 	ConfigApplyOutcomeFailedClosed                ConfigApplyOutcome = "failed_closed"
 	ConfigApplyOutcomeUnsupported                 ConfigApplyOutcome = "unsupported"
+	ConfigApplyOutcomeUnknown                     ConfigApplyOutcome = "unknown"
 )
 
 // ProviderDesiredIdentity is the authority a provider mutation asks for.
@@ -129,11 +135,29 @@ type ProviderReadinessObservation struct {
 	Reason                     ProviderReadinessReason
 }
 
+// SandboxConfigRevision identifies an effective sandbox configuration.
+type SandboxConfigRevision struct {
+	ConfigRevision      uint64
+	PolicyVersion       uint32
+	PolicySource        PolicySource
+	GlobalPolicyVersion uint32
+	SettingsRevision    uint64
+}
+
+// ConfigSnapshotRevision identifies one component revision. At most one field
+// is set. Revisions are equality tokens and are not ordered.
+type ConfigSnapshotRevision struct {
+	SandboxConfig       *SandboxConfigRevision
+	ProviderEnvironment *uint64
+	ProviderTarget      *ProviderDesiredIdentity
+}
+
 // ConfigUpdateOperation is the durable record of one configuration update.
 type ConfigUpdateOperation struct {
 	OperationID    string
 	SandboxID      string
 	Component      ConfigComponent
+	TargetRevision *ConfigSnapshotRevision
 	State          ConfigUpdateOperationState
 	Outcome        ConfigApplyOutcome
 	SanitizedError string
