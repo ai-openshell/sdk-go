@@ -62,6 +62,18 @@ func (s *sandboxClient) Create(ctx context.Context, workspace, name string, spec
 	return sandbox, nil
 }
 
+func (s *sandboxClient) BeginRootfsTarStaging(ctx context.Context, workspace, fileName string, sizeBytes uint64) (*RootfsTarStaging, error) {
+	resp, err := s.client.BeginRootfsTarStaging(ctx, &pb.BeginRootfsTarStagingRequest{
+		WorkspaceScope: namedWorkspaceScope(workspace),
+		FileName:       fileName,
+		SizeBytes:      sizeBytes,
+	})
+	if err != nil {
+		return nil, converter.FromGRPCError(err)
+	}
+	return converter.RootfsTarStagingFromProto(resp), nil
+}
+
 func (s *sandboxClient) CreateFromTemplate(ctx context.Context, workspace, name, templateName string, spec *SandboxSpec, opts ...CreateOption) (*Sandbox, error) {
 	if templateName == "" {
 		return nil, &StatusError{Code: ErrorInvalidArgument, Message: "template name is required"}

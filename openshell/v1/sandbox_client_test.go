@@ -312,19 +312,20 @@ func (s *mockSandboxServer) GetSandboxLogs(_ context.Context, req *pb.GetSandbox
 	return &pb.GetSandboxLogsResponse{}, nil
 }
 
-func setupSandboxTest(t *testing.T, mock *mockSandboxServer) (*sandboxClient, func()) {
+func setupSandboxTest(t *testing.T, mock pb.OpenShellServer, options ...grpc.DialOption) (*sandboxClient, func()) {
 	t.Helper()
 	lis := bufconn.Listen(bufSize)
 	srv := grpc.NewServer()
 	pb.RegisterOpenShellServer(srv, mock)
 	go func() { _ = srv.Serve(lis) }()
 
-	conn, err := grpc.NewClient("passthrough:///bufconn",
+	options = append([]grpc.DialOption{
 		grpc.WithContextDialer(func(_ context.Context, _ string) (net.Conn, error) {
 			return lis.Dial()
 		}),
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	)
+	}, options...)
+	conn, err := grpc.NewClient("passthrough:///bufconn", options...)
 	require.NoError(t, err)
 
 	return newSandboxClient(conn), func() {
