@@ -25,9 +25,22 @@ const (
 	ServiceAuthorizationModeBearerPassthrough = types.ServiceAuthorizationModeBearerPassthrough
 )
 
+// ServiceBackendHTTPVersion is the HTTP version used on the loopback hop to a service.
+type ServiceBackendHTTPVersion = types.ServiceBackendHTTPVersion
+
+const (
+	// ServiceBackendHTTPVersionHTTP1 connects to the service with cleartext HTTP/1.1.
+	ServiceBackendHTTPVersionHTTP1 = types.ServiceBackendHTTPVersionHTTP1
+	// ServiceBackendHTTPVersionHTTP2 connects to the service with cleartext HTTP/2 with prior knowledge.
+	ServiceBackendHTTPVersionHTTP2 = types.ServiceBackendHTTPVersionHTTP2
+)
+
 // ExposeServiceOptions configures service exposure behavior.
 type ExposeServiceOptions struct {
 	AuthorizationMode ServiceAuthorizationMode
+	// BackendHTTPVersion selects the HTTP version on the loopback hop. The
+	// zero value leaves it to the gateway, which uses HTTP/1.1.
+	BackendHTTPVersion ServiceBackendHTTPVersion
 }
 
 // ServiceInterface defines operations for managing sandbox service endpoints.

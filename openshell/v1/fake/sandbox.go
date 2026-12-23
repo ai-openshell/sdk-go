@@ -29,6 +29,9 @@ func copySandbox(sb *types.Sandbox) *types.Sandbox {
 	cp := *sb
 	cp.Labels = copyStringMap(sb.Labels)
 	cp.Annotations = copyStringMap(sb.Annotations)
+	cp.ServiceURLs = copyStringMap(sb.ServiceURLs)
+	cp.ApplicationServiceURLs = copyStringMap(sb.ApplicationServiceURLs)
+	cp.GatewayServiceURLs = copyStringMap(sb.GatewayServiceURLs)
 	if sb.DeletionTimestamp != nil {
 		t := *sb.DeletionTimestamp
 		cp.DeletionTimestamp = &t

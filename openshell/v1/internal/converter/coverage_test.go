@@ -461,6 +461,32 @@ func TestConverterCoversAllProtoFields_UpdateSecretRequest(t *testing.T) {
 	assertAllFieldsCovered(t, (&pb.UpdateSecretRequest{}).ProtoReflect().Descriptor(), handled, nil)
 }
 
+func TestConverterCoversAllProtoFields_ServiceEndpoint(t *testing.T) {
+	handled := fieldSet{
+		"metadata":             true,
+		"sandbox_id":           true,
+		"sandbox":              true,
+		"name":                 true,
+		"target_port":          true,
+		"domain":               true,
+		"authorization_mode":   true,
+		"backend_http_version": true,
+	}
+
+	assertAllFieldsCovered(t, (&pb.ServiceEndpoint{}).ProtoReflect().Descriptor(), handled, nil)
+}
+
+func TestConverterCoversAllProtoFields_ServiceEndpointResponse(t *testing.T) {
+	handled := fieldSet{
+		"endpoint":        true,
+		"url":             true,
+		"application_url": true,
+		"gateway_url":     true,
+	}
+
+	assertAllFieldsCovered(t, (&pb.ServiceEndpointResponse{}).ProtoReflect().Descriptor(), handled, nil)
+}
+
 // fieldSet tracks proto field names that the converter handles.
 type fieldSet map[string]bool
 

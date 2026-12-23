@@ -87,10 +87,19 @@ func (s *mockSandboxServer) CreateSandbox(_ context.Context, req *pb.CreateSandb
 	}
 	s.sandboxes[req.GetName()] = sb
 	serviceURLs := make(map[string]string, len(req.GetServiceExposures()))
+	applicationURLs := make(map[string]string, len(req.GetServiceExposures()))
+	gatewayURLs := make(map[string]string, len(req.GetServiceExposures()))
 	for _, exposure := range req.GetServiceExposures() {
 		serviceURLs[exposure.GetService()] = "https://" + exposure.GetService() + ".example.test/"
+		applicationURLs[exposure.GetService()] = "https://" + exposure.GetService() + ".example.test/"
+		gatewayURLs[exposure.GetService()] = "https://gw.example.test/" + req.GetName() + "/" + exposure.GetService()
 	}
-	return &pb.SandboxResponse{Sandbox: sb, ServiceUrls: serviceURLs}, nil
+	return &pb.SandboxResponse{
+		Sandbox:                sb,
+		ServiceUrls:            serviceURLs,
+		ApplicationServiceUrls: applicationURLs,
+		GatewayServiceUrls:     gatewayURLs,
+	}, nil
 }
 
 func (s *mockSandboxServer) GetSandbox(_ context.Context, req *pb.GetSandboxRequest) (*pb.SandboxResponse, error) {
@@ -373,6 +382,14 @@ func TestSandboxCreate(t *testing.T) {
 		"":        "https://.example.test/",
 		"metrics": "https://metrics.example.test/",
 	}, result.ServiceURLs)
+	assert.Equal(t, map[string]string{
+		"":        "https://.example.test/",
+		"metrics": "https://metrics.example.test/",
+	}, result.ApplicationServiceURLs)
+	assert.Equal(t, map[string]string{
+		"":        "https://gw.example.test/my-sandbox/",
+		"metrics": "https://gw.example.test/my-sandbox/metrics",
+	}, result.GatewayServiceURLs)
 	require.Len(t, mock.createRequest.GetServiceExposures(), 2)
 	assert.Equal(t, uint32(4500), mock.createRequest.GetServiceExposures()[0].GetTargetPort())
 	assert.Equal(t, pb.ServiceAuthorizationMode_SERVICE_AUTHORIZATION_MODE_STRIP, mock.createRequest.GetServiceExposures()[0].GetAuthorizationMode())
@@ -514,6 +531,21 @@ func TestSandboxCreateFromTemplateSendsCommandAndTTY(t *testing.T) {
 	require.NotNil(t, mock.createRequest.GetSpec())
 	assert.Equal(t, []string{"/opt/worker", "--serve"}, mock.createRequest.GetSpec().GetCommand())
 	assert.True(t, mock.createRequest.GetSpec().GetTty())
+}
+
+func TestSandboxCreateFromTemplateReturnsServiceURLs(t *testing.T) {
+	mock := newMockSandboxServer()
+	client, cleanup := setupSandboxTest(t, mock)
+	defer cleanup()
+
+	result, err := client.CreateFromTemplate(context.Background(), "default", "job-2", "gpu-kata", nil,
+		WithServiceExposures(ServiceExposure{Service: "api", TargetPort: 8080}))
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, map[string]string{"api": "https://api.example.test/"}, result.ServiceURLs)
+	assert.Equal(t, map[string]string{"api": "https://api.example.test/"}, result.ApplicationServiceURLs)
+	assert.Equal(t, map[string]string{"api": "https://gw.example.test/job-2/api"}, result.GatewayServiceURLs)
 }
 
 func TestSandboxCreate_AlreadyExists(t *testing.T) {

@@ -21,16 +21,21 @@ func newServiceClient(conn grpc.ClientConnInterface) *serviceClient {
 
 func (s *serviceClient) Expose(ctx context.Context, workspace, sandboxName, serviceName string, targetPort uint32, domain bool, opts ...ExposeServiceOptions) (*ServiceEndpoint, error) {
 	authorizationMode := ServiceAuthorizationModeStrip
-	if len(opts) > 0 && opts[0].AuthorizationMode != 0 {
-		authorizationMode = opts[0].AuthorizationMode
+	var backendHTTPVersion ServiceBackendHTTPVersion
+	if len(opts) > 0 {
+		if opts[0].AuthorizationMode != 0 {
+			authorizationMode = opts[0].AuthorizationMode
+		}
+		backendHTTPVersion = opts[0].BackendHTTPVersion
 	}
 	resp, err := s.client.ExposeService(ctx, &pb.ExposeServiceRequest{
-		Sandbox:           sandboxName,
-		WorkspaceScope:    namedWorkspaceScope(workspace),
-		Name:              serviceName,
-		TargetPort:        targetPort,
-		Domain:            domain,
-		AuthorizationMode: pb.ServiceAuthorizationMode(authorizationMode),
+		Sandbox:            sandboxName,
+		WorkspaceScope:     namedWorkspaceScope(workspace),
+		Name:               serviceName,
+		TargetPort:         targetPort,
+		Domain:             domain,
+		AuthorizationMode:  pb.ServiceAuthorizationMode(authorizationMode),
+		BackendHttpVersion: converter.ServiceBackendHTTPVersionToProto(backendHTTPVersion),
 	})
 	if err != nil {
 		return nil, converter.FromGRPCError(err)
