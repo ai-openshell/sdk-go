@@ -10,10 +10,11 @@ package types
 // DeadlineExceeded and DataLoss; success and statuses that mean the gateway
 // answered the request (NotFound, AlreadyExists, FailedPrecondition, Canceled
 // and the like) use Debug. Scheduled retries use Debug
-// with method, upcoming attempt, and delay. Failure error arguments contain only
-// a sanitized status code. Bodies, credentials, auth metadata and raw server
-// errors are never logged. This contract excludes stream lifecycle and global
-// gRPC logging.
+// with method, upcoming attempt, and delay. Unary failure diagnostics contain
+// only a sanitized status code as the error argument and omit bodies,
+// credentials, auth metadata, and raw server errors. Token refresh logging
+// follows the auth provider's configuration. Stream lifecycle and global gRPC
+// logging are outside this contract.
 type Logger interface {
 	Debug(msg string, keysAndValues ...any)
 	Info(msg string, keysAndValues ...any)
