@@ -68,8 +68,9 @@ reject the subsystem request with an upgrade error; no bytes are sent.
 ## Download
 
 `Download` resolves the sandbox source path under the sandbox workspace, then
-streams a tar archive from the sandbox and extracts it into a local staging
-directory before placing it.
+streams a tar archive from the sandbox. A file is extracted into a local staging
+directory before being placed; a directory is extracted directly into the local
+destination.
 
 ```go
 err := client.Files().Download(ctx, "default", "sandbox-123", "/sandbox/.claude/skills", "./skills")
@@ -89,7 +90,9 @@ Behavior:
 - A directory's contents are extracted into the local destination, which is
   created if needed. An existing non-directory destination is refused.
 - The tar extraction accepts regular files and directories. Symlinks, hard links
-  and other special entries are refused rather than written to the host.
+  and other special entries are refused rather than written to the host. A
+  directory download has no staging directory, so encountering one fails the
+  download while entries extracted before it remain in the destination.
 
 ## Errors
 

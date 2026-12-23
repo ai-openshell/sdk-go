@@ -41,8 +41,9 @@ const (
 )
 
 // A chunk must fit in the window even when no new credit has arrived, so a
-// drained extractor always returns enough credit for the next chunk.
-const _ = uploadChunkBytes <= uploadWindowBytes-uploadAckIntervalBytes
+// drained extractor always returns enough credit for the next chunk. A
+// negative array length fails to compile if the constants break the invariant.
+var _ [uploadWindowBytes - uploadAckIntervalBytes - uploadChunkBytes]struct{}
 
 // defaultSSHTransport carries files over the gateway's sandbox SSH relay.
 // Upload uses the supervisor's openshell-upload-v1 subsystem; download streams
@@ -409,15 +410,11 @@ func safeTarTarget(dest, name string) (string, error) {
 	if cleaned == "." {
 		return dest, nil
 	}
-	if path.IsAbs(cleaned) || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+	local := filepath.FromSlash(cleaned)
+	if !filepath.IsLocal(local) {
 		return "", fmt.Errorf("download: archive entry escapes destination: %q", name)
 	}
-	target := filepath.Join(dest, filepath.FromSlash(cleaned))
-	rel, err := filepath.Rel(dest, target)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return "", fmt.Errorf("download: archive entry escapes destination: %q", name)
-	}
-	return target, nil
+	return filepath.Join(dest, local), nil
 }
 
 // uploadChannel is the raw SSH session channel carrying the upload subsystem.

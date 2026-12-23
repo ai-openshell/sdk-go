@@ -21,5 +21,8 @@ type FileInterface interface {
 	// in the sandbox. Parent directories are created as needed. Callers are
 	// responsible for including only safe relative entry paths.
 	UploadArchive(ctx context.Context, workspace, sandboxName string, remoteDirectory string, archive io.Reader) error
+	// Download copies a sandbox file or directory to localPath. A directory is
+	// extracted directly into localPath; any symlink, hard link or special
+	// entry fails the download, leaving earlier entries in place.
 	Download(ctx context.Context, workspace, sandboxName string, remotePath string, localPath string) error
 }
