@@ -270,6 +270,24 @@ func TestRefreshConfigure(t *testing.T) {
 	assert.Equal(t, "active", result.Status)
 }
 
+func TestRefreshConfigure_GitHubAppInstallation(t *testing.T) {
+	mock := newMockRefreshServer()
+	client, cleanup := setupRefreshTest(t, mock)
+	defer cleanup()
+
+	result, err := client.Configure(context.Background(), "default", &RefreshConfig{
+		Provider:      "github",
+		CredentialKey: "api-token",
+		Strategy:      RefreshStrategyGitHubAppInstallation,
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, RefreshStrategyGitHubAppInstallation, result.Strategy)
+	assert.Equal(t, pb.ProviderCredentialRefreshStrategy_PROVIDER_CREDENTIAL_REFRESH_STRATEGY_GITHUB_APP_INSTALLATION,
+		mock.statuses[refreshKey("github", "api-token")].GetStrategy())
+}
+
 func TestRefreshConfigure_MinimalConfig(t *testing.T) {
 	mock := newMockRefreshServer()
 	client, cleanup := setupRefreshTest(t, mock)
