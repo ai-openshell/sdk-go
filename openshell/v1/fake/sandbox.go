@@ -892,6 +892,31 @@ func (c *fakeSandboxClient) DetachProvider(_ context.Context, workspace, sandbox
 	}, nil
 }
 
+// GetProviderStatus reports an attached provider as ready and any other as
+// revoked. An empty receiptID returns a new observe receipt. It returns
+// NotFound when the sandbox does not exist.
+func (c *fakeSandboxClient) GetProviderStatus(_ context.Context, workspace, sandboxName, providerName, receiptID string) (*types.ProviderReadinessStatus, error) {
+	if c.closedFunc() {
+		return nil, &types.StatusError{Code: types.ErrorUnavailable, Message: "client is closed"}
+	}
+
+	sb, err := c.store.Get(workspace, sandboxName)
+	if err != nil {
+		return nil, err
+	}
+
+	receipt := &types.ProviderMutationReceipt{ReceiptID: receiptID, Provider: providerName, Workspace: workspace}
+	if receiptID == "" {
+		receipt.ReceiptID = fmt.Sprintf("observe-%s-%s-%d", sandboxName, providerName, time.Now().UnixNano())
+		receipt.Kind = types.ProviderMutationKindObserve
+	}
+	state := types.ProviderReadinessStateRevoked
+	if slices.Contains(sb.Spec.Providers, providerName) {
+		state = types.ProviderReadinessStateReady
+	}
+	return &types.ProviderReadinessStatus{Receipt: receipt, State: state}, nil
+}
+
 // GetLogs returns Unimplemented — fake log retrieval is not yet supported.
 func (c *fakeSandboxClient) GetLogs(_ context.Context, _, _ string, _ ...v1.LogOption) (*types.LogResult, error) {
 	if c.closedFunc() {

@@ -40,6 +40,9 @@ type mockSandboxServer struct {
 	deleteRequest        *pb.DeleteSandboxRequest
 	attachErr            error
 	detachErr            error
+	providerStatusReq    *pb.GetSandboxProviderStatusRequest
+	providerStatusResp   *pb.GetSandboxProviderStatusResponse
+	providerStatusErr    error
 	listProvErr          error
 	createRequest        *pb.CreateSandboxRequest
 	resumeRequest        *pb.ResumeSandboxRequest
@@ -225,6 +228,16 @@ func (s *mockSandboxServer) AttachSandboxProvider(_ context.Context, req *pb.Att
 	}
 	sb.Spec.Providers = append(sb.Spec.Providers, req.GetProvider())
 	return &pb.AttachSandboxProviderResponse{Sandbox: sb, Attached: true}, nil
+}
+
+func (s *mockSandboxServer) GetSandboxProviderStatus(_ context.Context, req *pb.GetSandboxProviderStatusRequest) (*pb.GetSandboxProviderStatusResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.providerStatusReq = req
+	if s.providerStatusErr != nil {
+		return nil, s.providerStatusErr
+	}
+	return s.providerStatusResp, nil
 }
 
 func (s *mockSandboxServer) DetachSandboxProvider(_ context.Context, req *pb.DetachSandboxProviderRequest) (*pb.DetachSandboxProviderResponse, error) {
@@ -803,6 +816,42 @@ func TestSandboxDetachProvider_NotFound(t *testing.T) {
 	defer cleanup()
 
 	_, err := client.DetachProvider(context.Background(), "default", "missing", "prov", 1)
+
+	require.Error(t, err)
+	assert.True(t, IsNotFound(err))
+}
+
+func TestSandboxGetProviderStatus(t *testing.T) {
+	mock := newMockSandboxServer()
+	mock.providerStatusResp = &pb.GetSandboxProviderStatusResponse{
+		Status: &pb.ProviderReadinessStatus{
+			Receipt: &pb.ProviderMutationReceipt{ReceiptId: "r1", Provider: "prov"},
+			State:   pb.ProviderReadinessState_PROVIDER_READINESS_STATE_READY,
+		},
+	}
+	client, cleanup := setupSandboxTest(t, mock)
+	defer cleanup()
+
+	status, err := client.GetProviderStatus(context.Background(), "default", "my-sb", "prov", "r1")
+
+	require.NoError(t, err)
+	require.NotNil(t, status)
+	assert.Equal(t, ProviderReadinessStateReady, status.State)
+	require.NotNil(t, status.Receipt)
+	assert.Equal(t, "r1", status.Receipt.ReceiptID)
+	assert.Equal(t, "my-sb", mock.providerStatusReq.GetSandbox())
+	assert.Equal(t, "prov", mock.providerStatusReq.GetProvider())
+	assert.Equal(t, "r1", mock.providerStatusReq.GetReceiptId())
+	assert.Equal(t, "default", mock.providerStatusReq.GetWorkspaceScope().GetWorkspace())
+}
+
+func TestSandboxGetProviderStatus_NotFound(t *testing.T) {
+	mock := newMockSandboxServer()
+	mock.providerStatusErr = status.Error(codes.NotFound, "no such receipt")
+	client, cleanup := setupSandboxTest(t, mock)
+	defer cleanup()
+
+	_, err := client.GetProviderStatus(context.Background(), "default", "sb", "prov", "r1")
 
 	require.Error(t, err)
 	assert.True(t, IsNotFound(err))
