@@ -61,10 +61,11 @@ func (p *providerClient) List(workspace string, opts ...ListOptions) (*Pager[*Pr
 	if err != nil {
 		return nil, err
 	}
-	var pageToken string
+	var pageToken, labelSelector string
 	var allWorkspaces bool
 	if len(opts) > 0 {
 		pageToken = opts[0].PageToken
+		labelSelector = opts[0].LabelSelector
 		allWorkspaces = opts[0].AllWorkspaces
 	}
 	workspaceScope := namedWorkspaceScope(workspace)
@@ -72,7 +73,12 @@ func (p *providerClient) List(workspace string, opts ...ListOptions) (*Pager[*Pr
 		workspaceScope = allWorkspacesScope()
 	}
 	return newPager(pageToken, func(ctx context.Context, pageToken string) (*Page[*Provider], error) {
-		req := &pb.ListProvidersRequest{WorkspaceScope: workspaceScope, PageSize: pageSize, PageToken: pageToken}
+		req := &pb.ListProvidersRequest{
+			WorkspaceScope: workspaceScope,
+			PageSize:       pageSize,
+			PageToken:      pageToken,
+			LabelSelector:  labelSelector,
+		}
 		resp, err := p.client.ListProviders(ctx, req)
 		if err != nil {
 			return nil, converter.FromGRPCError(err)
