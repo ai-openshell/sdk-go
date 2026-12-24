@@ -31,8 +31,8 @@ const (
 	// refreshable token bundle loaded from disk.
 	AuthModeOIDC AuthMode = "oidc"
 
-	// AuthModeMTLS indicates mutual TLS authentication. Currently
-	// unsupported; returns [ErrUnsupportedAuthMode] with guidance.
+	// AuthModeMTLS indicates mutual TLS authentication using the
+	// certificate bundle in the gateway's mtls directory.
 	AuthModeMTLS AuthMode = "mtls"
 )
 

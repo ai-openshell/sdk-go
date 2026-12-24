@@ -5,7 +5,12 @@ package gateway
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
+	"net"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,9 +18,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 
 	"github.com/ai-openshell/sdk-go/openshell/v1/internal/oidctoken"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
+	pb "github.com/ai-openshell/sdk-go/proto/openshellv1"
 )
 
 // --- Test helpers ---
@@ -140,13 +148,53 @@ func TestNewClient_MissingOIDCToken(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestNewClient_MTLSUnsupported(t *testing.T) {
-	setupGateway(t, "mtls-gw", `{"gateway_endpoint":"localhost:50051","auth_mode":"mtls"}`)
+func TestNewClient_MTLS(t *testing.T) {
+	// httptest supplies a self-signed certificate for 127.0.0.1.
+	ts := httptest.NewTLSServer(nil)
+	cert := ts.TLS.Certificates[0]
+	ts.Close()
 
-	_, err := NewClient("mtls-gw")
-	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrUnsupportedAuthMode)
-	assert.Contains(t, err.Error(), "mtls")
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{cert},
+		ClientAuth:   tls.RequireAnyClientCert,
+	})))
+	pb.RegisterOpenShellServer(server, &parityServer{health: func(context.Context) (*pb.HealthResponse, error) {
+		return &pb.HealthResponse{}, nil
+	}})
+	go func() { _ = server.Serve(lis) }()
+	defer server.Stop()
+
+	root := setupGateway(t, "mtls-gw", fmt.Sprintf(`{"gateway_endpoint":"https://%s","auth_mode":"mtls"}`, lis.Addr()))
+	dir := filepath.Join(root, "openshell", "gateways", "mtls-gw", "mtls")
+
+	_, err = NewClient("mtls-gw")
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.Contains(t, err.Error(), filepath.Join(dir, "ca.crt"))
+
+	key, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey)
+	require.NoError(t, err)
+	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}))
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	writeFile(t, dir, "ca.crt", certPEM)
+	writeFile(t, dir, "tls.crt", certPEM)
+	writeFile(t, dir, "tls.key", string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})))
+
+	bundle := defaultTLS(&Config{AuthMode: AuthModeMTLS, Dir: filepath.Dir(dir)})
+	for name, opts := range map[string][]ClientOption{
+		"saved bundle": nil,
+		"WithTLS":      {WithTLS(bundle)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, err := NewClient("mtls-gw", opts...)
+			require.NoError(t, err)
+			defer func() { _ = client.Close() }()
+			_, err = client.Health().Check(context.Background())
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestNewClient_WithAuthOverride(t *testing.T) {
@@ -388,15 +436,6 @@ func TestResolveAuthProvider_OIDCLegacyFileReturnsLoginHint(t *testing.T) {
 		require.ErrorIs(t, err, ErrTokenLoad)
 		assert.Contains(t, err.Error(), loginHint)
 	}
-}
-
-func TestResolveAuthProvider_MTLS(t *testing.T) {
-	cfg := &Config{AuthMode: AuthModeMTLS}
-	_, err := resolveAuthProvider(cfg)
-	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrUnsupportedAuthMode)
-	assert.Contains(t, err.Error(), "mtls")
-	assert.Contains(t, err.Error(), "WithAuth")
 }
 
 func TestResolveAuthProvider_UnknownMode(t *testing.T) {

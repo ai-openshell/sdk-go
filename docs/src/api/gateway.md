@@ -125,7 +125,7 @@ type Info struct {
 | `"plaintext"` | `AuthModePlaintext` | `v1.NoAuth()` + insecure TLS |
 | `"cloudflare_jwt"` | `AuthModeCloudflareJWT` | Lazy edge token auth |
 | `"oidc"` | `AuthModeOIDC` | `v1.RefreshableToken` that reads `oidc_token.json` near expiry and fails once the token has expired |
-| `"mtls"` | `AuthModeMTLS` | Unsupported (use `WithAuth`) |
+| `"mtls"` | `AuthModeMTLS` | `v1.NoAuth()` + client certificate from `mtls/` |
 
 With `AuthModeCloudflareJWT`, the SDK rereads the edge token file on each request, so a token refreshed by `openshell gateway login` takes effect without a restart. Keep the token file readable.
 
@@ -193,7 +193,8 @@ $XDG_CONFIG_HOME/openshell/          (user, default: ~/.config/openshell/)
         ├── metadata.json            # {"endpoint":"...","auth_mode":"...","name":"..."}
         ├── edge_token               # Cloudflare edge JWT (plaintext)
         ├── cf_token                 # Legacy edge token (fallback)
-        └── oidc_token.json          # OIDC token bundle
+        ├── oidc_token.json          # OIDC token bundle
+        └── mtls/                    # ca.crt, tls.crt, tls.key
 
 /etc/openshell/gateways/             (system, fallback)
 ```
