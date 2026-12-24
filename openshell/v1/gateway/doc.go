@@ -57,6 +57,9 @@
 // refreshed by the CLI are picked up. A missing or empty file surfaces as
 // [ErrTokenLoad] on the RPC that needs it.
 //
+// For mtls gateways, [NewClient] loads ca.crt, tls.crt and tls.key from the
+// mtls subdirectory, unless [WithTLS] is set.
+//
 // # Error Handling
 //
 // The package provides typed errors for precise failure classification:

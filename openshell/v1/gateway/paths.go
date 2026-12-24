@@ -18,6 +18,10 @@ const (
 	// per-gateway directories.
 	gatewaySubdir = "gateways"
 
+	// mtlsSubdir is the per-gateway subdirectory holding the client bundle
+	// written by the CLI.
+	mtlsSubdir = "mtls"
+
 	// activeGatewayFile is the filename that stores the active gateway name.
 	activeGatewayFile = "active_gateway"
 
