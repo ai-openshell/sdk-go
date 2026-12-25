@@ -320,6 +320,30 @@ func TestTCPForward_ContextCancellation(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestTCPForward_CancelWithFullQueueIsNotEOF(t *testing.T) {
+	client, cleanup := setupTCPTest(t, newMockTCPServer())
+	defer cleanup()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rwc, err := client.Forward(ctx, "default", "my-sandbox", 8080)
+	require.NoError(t, err)
+	defer func() { _ = rwc.Close() }()
+
+	// Queue more echoed frames than dataCh holds, so readLoop has to wait.
+	queue := rwc.(*tcpForwardConn).dataCh
+	for range 2 * cap(queue) {
+		_, err = rwc.Write([]byte("x"))
+		require.NoError(t, err)
+	}
+	require.Eventually(t, func() bool { return len(queue) == cap(queue) }, 5*time.Second, time.Millisecond)
+	cancel()
+
+	data, err := io.ReadAll(rwc)
+	assert.Less(t, len(data), 2*cap(queue))
+	assert.True(t, IsCancelled(err), "truncated read must report the cancellation, got: %v", err)
+}
+
 func TestTCPForward_WithServiceID(t *testing.T) {
 	mock := newMockTCPServer()
 	client, cleanup := setupTCPTest(t, mock)
