@@ -15,6 +15,7 @@ import (
 	"github.com/ai-openshell/sdk-go/openshell/v1/internal/options"
 	pb "github.com/ai-openshell/sdk-go/proto/openshellv1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/status"
 )
 
 type tcpClient struct {
@@ -298,6 +299,8 @@ func (c *tcpForwardConn) readLoop() {
 		select {
 		case c.dataCh <- dataCopy:
 		case <-c.streamCtx.Done():
+			// dataCopy is lost, so Read must not end with a clean EOF.
+			c.setErr(converter.FromGRPCError(status.FromContextError(c.streamCtx.Err()).Err()))
 			return
 		}
 	}
