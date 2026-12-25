@@ -490,13 +490,11 @@ func (c *tcpForwardConn) Write(p []byte) (int, error) {
 		}
 		return 0, io.ErrClosedPipe
 	}
-	err := c.stream.Send(&pb.TcpForwardFrame{
-		Payload: &pb.TcpForwardFrame_Data{Data: p},
+	return sendChunks(p, func(data []byte) error {
+		return c.stream.Send(&pb.TcpForwardFrame{
+			Payload: &pb.TcpForwardFrame_Data{Data: data},
+		})
 	})
-	if err != nil {
-		return 0, converter.FromGRPCError(err)
-	}
-	return len(p), nil
 }
 
 // CloseWrite half-closes the upload side. The reply path stays open.
@@ -516,7 +514,12 @@ func (c *tcpForwardConn) closeSendLocked() error {
 }
 
 func (c *tcpForwardConn) Close() error {
-	c.sendMu.Lock()
+	if !c.sendMu.TryLock() {
+		// A Write that needs several messages can block until the peer reads.
+		// Cancel the stream so it returns and releases sendMu.
+		c.cancel()
+		c.sendMu.Lock()
+	}
 	err := c.closeSendLocked()
 	c.sendMu.Unlock()
 	c.cancel()

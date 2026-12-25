@@ -34,6 +34,7 @@ type mockTCPServer struct {
 	mu       sync.Mutex
 	lastInit *pb.TcpForwardInit
 	err      error // if non-nil, return this error immediately on stream open
+	block    bool  // if true, read nothing after the init frame
 }
 
 func newMockTCPServer() *mockTCPServer {
@@ -43,6 +44,7 @@ func newMockTCPServer() *mockTCPServer {
 func (s *mockTCPServer) ForwardTcp(stream grpc.BidiStreamingServer[pb.TcpForwardFrame, pb.TcpForwardFrame]) error { //nolint:revive // proto-generated method name
 	s.mu.Lock()
 	earlyErr := s.err
+	block := s.block
 	s.mu.Unlock()
 	if earlyErr != nil {
 		return earlyErr
@@ -61,6 +63,11 @@ func (s *mockTCPServer) ForwardTcp(stream grpc.BidiStreamingServer[pb.TcpForward
 	s.mu.Lock()
 	s.lastInit = init
 	s.mu.Unlock()
+
+	if block {
+		<-stream.Context().Done()
+		return stream.Context().Err()
+	}
 
 	// Echo loop: every data frame is sent back verbatim.
 	for {
@@ -90,7 +97,7 @@ func setupTCPTest(t *testing.T, mock pb.OpenShellServer) (*tcpClient, func()) {
 func setupTCPTestWithResolver(t *testing.T, mock pb.OpenShellServer, resolver SandboxInterface) (*tcpClient, func()) {
 	t.Helper()
 	lis := bufconn.Listen(bufSize)
-	srv := grpc.NewServer()
+	srv := grpc.NewServer(grpc.MaxRecvMsgSize(1 << 20))
 	pb.RegisterOpenShellServer(srv, mock)
 	go func() { _ = srv.Serve(lis) }()
 
@@ -220,6 +227,56 @@ func TestTCPForward_PartialRead(t *testing.T) {
 		collected = append(collected, buf[:n]...)
 	}
 	assert.Equal(t, payload, collected)
+}
+
+func TestTCPForward_WriteAboveMessageLimit(t *testing.T) {
+	client, cleanup := setupTCPTest(t, newMockTCPServer())
+	defer cleanup()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	rwc, err := client.Forward(ctx, "default", "my-sandbox", 8080)
+	require.NoError(t, err)
+	defer func() { _ = rwc.Close() }()
+
+	payload := bytes.Repeat([]byte("0123456789"), 300_000)
+	n, err := rwc.Write(payload)
+	require.NoError(t, err)
+	require.Equal(t, len(payload), n)
+
+	echo := make([]byte, len(payload))
+	_, err = io.ReadFull(rwc, echo)
+	require.NoError(t, err)
+	require.True(t, bytes.Equal(payload, echo))
+}
+
+func TestTCPForward_CloseReleasesBlockedWrite(t *testing.T) {
+	mock := newMockTCPServer()
+	mock.block = true
+	client, cleanup := setupTCPTest(t, mock)
+	defer cleanup()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	rwc, err := client.Forward(ctx, "default", "my-sandbox", 8080)
+	require.NoError(t, err)
+	wrote := make(chan error, 1)
+	go func() {
+		_, writeErr := rwc.Write(make([]byte, 3*maxWriteChunk))
+		wrote <- writeErr
+	}()
+	sendMu := &rwc.(*tcpForwardConn).sendMu
+	require.Eventually(t, func() bool {
+		free := sendMu.TryLock()
+		if free {
+			sendMu.Unlock()
+		}
+		return !free
+	}, 5*time.Second, time.Millisecond, "Write never started")
+
+	require.NoError(t, rwc.Close())
+	require.NoError(t, ctx.Err(), "Close waited for the context to end")
+	require.Error(t, <-wrote)
 }
 
 func TestTCPForward_ConcurrentReadWrite(t *testing.T) {

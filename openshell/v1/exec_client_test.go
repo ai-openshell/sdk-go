@@ -6,6 +6,7 @@ package v1
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -839,6 +840,65 @@ func TestExecInteractive_Write(t *testing.T) {
 	n, err := session.Write([]byte("ls\n"))
 	require.NoError(t, err)
 	assert.Equal(t, 3, n)
+}
+
+func TestExecInteractive_WriteAboveMessageLimit(t *testing.T) {
+	mock := &mockExecServer{interactiveWaitEOF: true, interactiveEvents: []*pb.ExecSandboxEvent{exitEvent()}}
+	client, cleanup := setupExecTest(t, mock)
+	defer cleanup()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	session, err := client.Interactive(ctx, "default", "test-sandbox", []string{"cat"}, 80, 24)
+	require.NoError(t, err)
+	defer func() { _ = session.Close() }()
+
+	payload := bytes.Repeat([]byte("0123456789"), 300_000)
+	n, err := session.Write(payload)
+	require.NoError(t, err)
+	require.Equal(t, len(payload), n)
+	require.NoError(t, CloseInteractiveInput(session))
+	_, err = session.ExitCode()
+	require.NoError(t, err)
+
+	mock.mu.Lock()
+	defer mock.mu.Unlock()
+	var received []byte
+	for _, input := range mock.receivedInputs[1:] {
+		received = append(received, input.GetStdin()...)
+	}
+	require.True(t, bytes.Equal(payload, received))
+}
+
+func TestSendChunks_SplitsOnlyAboveLimit(t *testing.T) {
+	for size, want := range map[int][]int{
+		1_000_000:         {1_000_000},
+		maxWriteChunk:     {maxWriteChunk},
+		maxWriteChunk + 1: {maxWriteChunk, 1},
+	} {
+		var got []int
+		sent, err := sendChunks(make([]byte, size), func(data []byte) error {
+			got = append(got, len(data))
+			return nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, size, sent)
+		require.Equal(t, want, got)
+	}
+}
+
+func TestSendChunks_CountsBytesSentBeforeFailure(t *testing.T) {
+	errSend := errors.New("send failed")
+	sends := 0
+	sent, err := sendChunks(make([]byte, 3*maxWriteChunk), func([]byte) error {
+		if sends++; sends == 2 {
+			return errSend
+		}
+		return nil
+	})
+	require.ErrorIs(t, err, errSend)
+	require.Equal(t, maxWriteChunk, sent)
+	require.Equal(t, 2, sends)
 }
 
 func TestExecInteractive_Resize(t *testing.T) {

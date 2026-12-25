@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 
 	"github.com/ai-openshell/sdk-go/openshell/v1/internal/converter"
@@ -20,7 +21,23 @@ const (
 	execMessageLimit = 1 << 20 // Gateway limit on a single serialized protobuf message.
 	execStdinLimit   = 4 << 20 // Matches the core CLI's cap on buffered stdin.
 	execStdinFrame   = 4 << 10 // Matches the core CLI's chunk size and keeps frames small relative to the gRPC flow-control window.
+
+	maxWriteChunk = execMessageLimit - 1<<10 // Leaves room for the protobuf framing around the data.
 )
+
+// sendChunks sends p in as few messages as the gateway's limit allows and
+// returns how many bytes it sent. It splits no more than needed because every
+// message after the first can block until the peer reads.
+func sendChunks(p []byte, send func([]byte) error) (int, error) {
+	sent := 0
+	for chunk := range slices.Chunk(p, maxWriteChunk) {
+		if err := send(chunk); err != nil {
+			return sent, converter.FromGRPCError(err)
+		}
+		sent += len(chunk)
+	}
+	return sent, nil
+}
 
 type execClient struct {
 	client    pb.OpenShellClient
@@ -368,13 +385,11 @@ func (s *interactiveSession) Write(p []byte) (int, error) {
 	if s.inputClosed {
 		return 0, io.ErrClosedPipe
 	}
-	err := s.stream.Send(&pb.ExecSandboxInput{
-		Payload: &pb.ExecSandboxInput_Stdin{Stdin: p},
+	return sendChunks(p, func(data []byte) error {
+		return s.stream.Send(&pb.ExecSandboxInput{
+			Payload: &pb.ExecSandboxInput_Stdin{Stdin: data},
+		})
 	})
-	if err != nil {
-		return 0, converter.FromGRPCError(err)
-	}
-	return len(p), nil
 }
 
 func (s *interactiveSession) Resize(cols, rows uint32) error {
