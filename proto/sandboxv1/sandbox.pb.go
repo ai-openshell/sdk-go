@@ -1125,8 +1125,13 @@ type NetworkEndpoint struct {
 	ForwardRequestId bool `protobuf:"varint,28,opt,name=forward_request_id,json=forwardRequestId,proto3" json:"forward_request_id,omitempty"`
 	// Send the supervisor request span's W3C trace context to this upstream.
 	ForwardTraceContext bool `protobuf:"varint,29,opt,name=forward_trace_context,json=forwardTraceContext,proto3" json:"forward_trace_context,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Explicitly permits sending provider credentials to this endpoint's
+	// upstream over plaintext HTTP on a route without request inspection.
+	// Defaults to false: the supervisor requires upstream TLS to deliver them.
+	// This is a security-sensitive escape hatch and must be explicitly approved.
+	AllowPlaintextCredentials bool `protobuf:"varint,30,opt,name=allow_plaintext_credentials,json=allowPlaintextCredentials,proto3" json:"allow_plaintext_credentials,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *NetworkEndpoint) Reset() {
@@ -1358,6 +1363,13 @@ func (x *NetworkEndpoint) GetForwardRequestId() bool {
 func (x *NetworkEndpoint) GetForwardTraceContext() bool {
 	if x != nil {
 		return x.ForwardTraceContext
+	}
+	return false
+}
+
+func (x *NetworkEndpoint) GetAllowPlaintextCredentials() bool {
+	if x != nil {
+		return x.AllowPlaintextCredentials
 	}
 	return false
 }
@@ -2241,8 +2253,12 @@ type SandboxConfigSnapshot struct {
 	// Explicit application ingress allowlist. Absent means no app routes.
 	ServiceRoutes  []*SandboxServiceRoute `protobuf:"bytes,18,rep,name=service_routes,json=serviceRoutes,proto3" json:"service_routes,omitempty"`
 	CapturedLabels map[string]string      `protobuf:"bytes,19,rep,name=captured_labels,json=capturedLabels,proto3" json:"captured_labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// EXPERIMENTAL: Whether this sandbox may have child sandboxes. See
+	// `GetSandboxConfigResponse.child_sandboxes_enabled`. This field and its
+	// behavior may change or be removed.
+	ChildSandboxesEnabled bool `protobuf:"varint,20,opt,name=child_sandboxes_enabled,json=childSandboxesEnabled,proto3" json:"child_sandboxes_enabled,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *SandboxConfigSnapshot) Reset() {
@@ -2408,6 +2424,13 @@ func (x *SandboxConfigSnapshot) GetCapturedLabels() map[string]string {
 	return nil
 }
 
+func (x *SandboxConfigSnapshot) GetChildSandboxesEnabled() bool {
+	if x != nil {
+		return x.ChildSandboxesEnabled
+	}
+	return false
+}
+
 // Response containing effective sandbox settings and policy, projected from
 // the SandboxConfigSnapshot that push supervisors receive.
 type GetSandboxConfigResponse struct {
@@ -2462,8 +2485,14 @@ type GetSandboxConfigResponse struct {
 	// supervisor records as tags of the sandbox container. Empty when it
 	// captures none.
 	CapturedLabels map[string]string `protobuf:"bytes,19,rep,name=captured_labels,json=capturedLabels,proto3" json:"captured_labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// EXPERIMENTAL: Whether this sandbox may have child sandboxes: the gateway
+	// has child sandboxes on and this sandbox is not itself a child. The
+	// supervisor serves `openshell.local/mcp` only while this is true, and
+	// otherwise treats that name like any other host. False also covers older
+	// gateways. This field and its behavior may change or be removed.
+	ChildSandboxesEnabled bool `protobuf:"varint,20,opt,name=child_sandboxes_enabled,json=childSandboxesEnabled,proto3" json:"child_sandboxes_enabled,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *GetSandboxConfigResponse) Reset() {
@@ -2627,6 +2656,13 @@ func (x *GetSandboxConfigResponse) GetCapturedLabels() map[string]string {
 		return x.CapturedLabels
 	}
 	return nil
+}
+
+func (x *GetSandboxConfigResponse) GetChildSandboxesEnabled() bool {
+	if x != nil {
+		return x.ChildSandboxesEnabled
+	}
+	return false
 }
 
 // Experimental: gateway-declared service installed by a supervisor; this does
@@ -2913,7 +2949,7 @@ const file_sandbox_proto_rawDesc = "" +
 	"\ainclude\x18\x01 \x03(\tR\ainclude\x12\x18\n" +
 	"\aexclude\x18\x02 \x03(\tR\aexclude\"6\n" +
 	"\x18NetworkCredentialBinding\x12\x1a\n" +
-	"\bprovider\x18\x01 \x01(\tR\bprovider\"\xe9\f\n" +
+	"\bprovider\x18\x01 \x01(\tR\bprovider\"\xa9\r\n" +
 	"\x0fNetworkEndpoint\x12\x12\n" +
 	"\x04host\x18\x01 \x01(\tR\x04host\x12\x12\n" +
 	"\x04port\x18\x02 \x01(\rR\x04port\x12\x1a\n" +
@@ -2946,7 +2982,8 @@ const file_sandbox_proto_rawDesc = "" +
 	"\x15provider_credentialed\x18\x1a \x01(\bR\x14providerCredentialed\x12*\n" +
 	"\x11token_grant_owner\x18\x1b \x01(\tR\x0ftokenGrantOwner\x12,\n" +
 	"\x12forward_request_id\x18\x1c \x01(\bR\x10forwardRequestId\x122\n" +
-	"\x15forward_trace_context\x18\x1d \x01(\bR\x13forwardTraceContext\x1ar\n" +
+	"\x15forward_trace_context\x18\x1d \x01(\bR\x13forwardTraceContext\x12>\n" +
+	"\x1ballow_plaintext_credentials\x18\x1e \x01(\bR\x19allowPlaintextCredentials\x1ar\n" +
 	"\x1cGraphqlPersistedQueriesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12<\n" +
 	"\x05value\x18\x02 \x01(\v2&.openshell.sandbox.v1.GraphqlOperationR\x05value:\x028\x01\"\xd2\x01\n" +
@@ -3022,8 +3059,7 @@ const file_sandbox_proto_rawDesc = "" +
 	"\x05value\"\x86\x01\n" +
 	"\x10EffectiveSetting\x128\n" +
 	"\x05value\x18\x01 \x01(\v2\".openshell.sandbox.v1.SettingValueR\x05value\x128\n" +
-	"\x05scope\x18\x02 \x01(\x0e2\".openshell.sandbox.v1.SettingScopeR\x05scope\"\xd7\n" +
-	"\n" +
+	"\x05scope\x18\x02 \x01(\x0e2\".openshell.sandbox.v1.SettingScopeR\x05scope\"\x8f\v\n" +
 	"\x15SandboxConfigSnapshot\x12;\n" +
 	"\x06policy\x18\x01 \x01(\v2#.openshell.sandbox.v1.SandboxPolicyR\x06policy\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\rR\aversion\x12\x1f\n" +
@@ -3045,14 +3081,14 @@ const file_sandbox_proto_rawDesc = "" +
 	"\x13configuration_error\x18\x10 \x01(\tR\x12configurationError\x12+\n" +
 	"\x11settings_revision\x18\x11 \x01(\x04R\x10settingsRevision\x12P\n" +
 	"\x0eservice_routes\x18\x12 \x03(\v2).openshell.sandbox.v1.SandboxServiceRouteR\rserviceRoutes\x12h\n" +
-	"\x0fcaptured_labels\x18\x13 \x03(\v2?.openshell.sandbox.v1.SandboxConfigSnapshot.CapturedLabelsEntryR\x0ecapturedLabels\x1ac\n" +
+	"\x0fcaptured_labels\x18\x13 \x03(\v2?.openshell.sandbox.v1.SandboxConfigSnapshot.CapturedLabelsEntryR\x0ecapturedLabels\x126\n" +
+	"\x17child_sandboxes_enabled\x18\x14 \x01(\bR\x15childSandboxesEnabled\x1ac\n" +
 	"\rSettingsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12<\n" +
 	"\x05value\x18\x02 \x01(\v2&.openshell.sandbox.v1.EffectiveSettingR\x05value:\x028\x01\x1aA\n" +
 	"\x13CapturedLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xe0\n" +
-	"\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x98\v\n" +
 	"\x18GetSandboxConfigResponse\x12;\n" +
 	"\x06policy\x18\x01 \x01(\v2#.openshell.sandbox.v1.SandboxPolicyR\x06policy\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\rR\aversion\x12\x1f\n" +
@@ -3074,7 +3110,8 @@ const file_sandbox_proto_rawDesc = "" +
 	"\x19configuration_instance_id\x18\x0f \x01(\tR\x17configurationInstanceId\x12+\n" +
 	"\x11settings_revision\x18\x11 \x01(\x04R\x10settingsRevision\x12P\n" +
 	"\x0eservice_routes\x18\x12 \x03(\v2).openshell.sandbox.v1.SandboxServiceRouteR\rserviceRoutes\x12k\n" +
-	"\x0fcaptured_labels\x18\x13 \x03(\v2B.openshell.sandbox.v1.GetSandboxConfigResponse.CapturedLabelsEntryR\x0ecapturedLabels\x1ac\n" +
+	"\x0fcaptured_labels\x18\x13 \x03(\v2B.openshell.sandbox.v1.GetSandboxConfigResponse.CapturedLabelsEntryR\x0ecapturedLabels\x126\n" +
+	"\x17child_sandboxes_enabled\x18\x14 \x01(\bR\x15childSandboxesEnabled\x1ac\n" +
 	"\rSettingsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12<\n" +
 	"\x05value\x18\x02 \x01(\v2&.openshell.sandbox.v1.EffectiveSettingR\x05value:\x028\x01\x1aA\n" +
