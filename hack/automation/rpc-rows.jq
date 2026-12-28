@@ -5,7 +5,7 @@
 # rpc-issues-test.sh on testdata/rpc-issues/rows/.
 #
 #   jq -n -f rpc-rows.jq --slurpfile img image.json --slurpfile src sources.json \
-#     --slurpfile refs refs.json --arg core_repo NVIDIA/OpenShell --arg tag vX.Y.Z
+#     --slurpfile refs refs.json --arg core_repo ai-openshell/openshell --arg tag vX.Y.Z
 #
 # image.json: the buf image (`buf build -o image.json`) with source info;
 # sources.json: {"<file>": "<proto source text>"}; refs.json:

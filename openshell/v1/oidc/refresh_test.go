@@ -148,7 +148,7 @@ func loginNoPromptCtx(ctx context.Context, issuer, dir string, opts ...LoginOpti
 
 // TestLogin_RefreshesExpiredToken verifies that Login renews an expired
 // stored token with its refresh token, without prompting, and rewrites the
-// file in the CLI format (NVIDIA/OpenShell#4514).
+// file in the CLI format (ai-openshell/openshell#4514).
 func TestLogin_RefreshesExpiredToken(t *testing.T) {
 	resetDiscoveryCache()
 	provider := newRefreshProvider(t, refreshed)

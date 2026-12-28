@@ -23,13 +23,13 @@
 #
 # Environment: GH_TOKEN, BOT_LOGIN (the login of the bot that opens the
 # issues, default "ai-openshell-sdk-go[bot]"; only issues it opened are
-# managed), CORE_REPO (default NVIDIA/OpenShell), SDK_REPO (default
+# managed), CORE_REPO (default ai-openshell/openshell), SDK_REPO (default
 # ai-openshell/sdk-go), RPC_EXCEPTIONS (default
 # hack/automation/rpc-exceptions.txt).
 # Exit codes: 0 success, 1 failure, 2 usage error.
 set -euo pipefail
 
-core_repo=${CORE_REPO:-NVIDIA/OpenShell}
+core_repo=${CORE_REPO:-ai-openshell/openshell}
 sdk_repo=${SDK_REPO:-ai-openshell/sdk-go}
 bot_login=${BOT_LOGIN:-ai-openshell-sdk-go[bot]}
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
