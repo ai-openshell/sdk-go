@@ -415,6 +415,12 @@ func TestDiskTokenSource_RefreshFailureReportsReason(t *testing.T) {
 			want:   "invalid_grant",
 			wantIs: oidcclient.ErrInvalidGrant,
 		},
+		"forbidden grant": {
+			status: http.StatusForbidden,
+			body:   `{"error":"invalid_grant"}`,
+			want:   "invalid_grant",
+			wantIs: oidcclient.ErrInvalidGrant,
+		},
 		"provider error code": {
 			status: http.StatusUnauthorized,
 			body:   `{"error":"invalid_client","error_description":"stored-refresh leaked?"}`,
@@ -443,7 +449,11 @@ func TestDiskTokenSource_RefreshFailureReportsReason(t *testing.T) {
 			require.ErrorIs(t, err, ErrTokenLoad)
 			require.ErrorIs(t, err, tc.wantIs)
 			assert.Contains(t, err.Error(), tc.want)
-			assert.Contains(t, err.Error(), loginHint)
+			if tc.wantIs == oidcclient.ErrInvalidGrant {
+				assert.Contains(t, err.Error(), loginHint)
+			} else {
+				assert.NotContains(t, err.Error(), loginHint)
+			}
 			assert.NotContains(t, err.Error(), "stored-refresh")
 			assert.NotContains(t, err.Error(), "Token is not active", "error_description is left out")
 			assert.Equal(t, "stored-refresh", readBundle(t, dir).RefreshToken, "the file is unchanged")
@@ -462,6 +472,7 @@ func TestDiskTokenSource_DiscoveryFailureIsReported(t *testing.T) {
 	require.ErrorIs(t, err, ErrTokenLoad)
 	require.ErrorIs(t, err, oidcclient.ErrDiscovery)
 	assert.Contains(t, err.Error(), "HTTP 404")
+	assert.NotContains(t, err.Error(), loginHint)
 }
 
 // TestDiskTokenSource_DiscoveryWaitIsBounded verifies that a discovery
@@ -1408,7 +1419,7 @@ func TestDiskTokenSource_ExpiredRenewalFallback(t *testing.T) {
 
 		tok, err := oidcSource(t, dir, p.URL, nil).Token()
 		require.ErrorIs(t, err, ErrTokenLoad, "got token %v", tok)
-		assert.Contains(t, err.Error(), loginHint)
+		assert.NotContains(t, err.Error(), loginHint)
 	})
 	t.Run("logout during the renewal", func(t *testing.T) {
 		dir := t.TempDir()
@@ -1426,4 +1437,124 @@ func TestDiskTokenSource_ExpiredRenewalFallback(t *testing.T) {
 		_, statErr := os.Stat(filepath.Join(dir, oidctoken.FileName))
 		assert.True(t, os.IsNotExist(statErr), "the logout was undone")
 	})
+}
+
+func TestOIDCAuth_RejectedGrantPicksUpLogin(t *testing.T) {
+	p := newTokenProvider(t, func(form url.Values) (int, string) {
+		if form.Get("refresh_token") == "revoked" {
+			// The error code still applies when a success field has the wrong type.
+			return http.StatusBadRequest, `{"error":"invalid_grant","expires_in":"0"}`
+		}
+		return rotating(form)
+	})
+	dir := t.TempDir()
+	storeToken(t, dir, p.URL, "expired", "revoked", -time.Minute)
+	auth := oidcAuth(t, dir, p.URL, "")
+	for range 3 {
+		_, err := auth.GetRequestMetadata(t.Context())
+		require.ErrorIs(t, err, oidcclient.ErrInvalidGrant)
+		assert.Contains(t, err.Error(), loginHint)
+	}
+	assert.Len(t, p.requests(), 1)
+	storeToken(t, dir, p.URL, "expired", "replacement", -time.Minute)
+	md, err := auth.GetRequestMetadata(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "Bearer refreshed-access", md["authorization"])
+	assert.Len(t, p.requests(), 2)
+}
+
+func TestOIDCAuth_FreshLoginAfterRejection(t *testing.T) {
+	p := newTokenProvider(t, func(url.Values) (int, string) {
+		return http.StatusBadRequest, `{"error":"invalid_grant"}`
+	})
+	dir := t.TempDir()
+	storeToken(t, dir, p.URL, "expired", "revoked", -time.Minute)
+	auth := oidcAuth(t, dir, p.URL, "")
+	_, err := auth.GetRequestMetadata(t.Context())
+	require.ErrorIs(t, err, oidcclient.ErrInvalidGrant)
+	storeToken(t, dir, p.URL, "new-login", "replacement", time.Hour)
+	md, err := auth.GetRequestMetadata(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "Bearer new-login", md["authorization"])
+	assert.Len(t, p.requests(), 1)
+}
+
+func TestDiskTokenSource_RejectedPeerGrant(t *testing.T) {
+	dir := t.TempDir()
+	var p *tokenProvider
+	p = newTokenProvider(t, func(form url.Values) (int, string) {
+		if token := form.Get("refresh_token"); token == "original" || token == "third" {
+			storeTokenFromHandler(t, dir, p.URL, "peer", "second", -time.Minute)
+		}
+		return http.StatusBadRequest, `{"error":"invalid_grant"}`
+	})
+	storeToken(t, dir, p.URL, "expired", "original", -time.Minute)
+	logger := &recordingLogger{}
+	src := oidcSource(t, dir, p.URL, logger)
+	for range 3 {
+		_, err := src.Token()
+		require.ErrorIs(t, err, oidcclient.ErrInvalidGrant)
+	}
+	src.background.Wait()
+	assert.Len(t, logger.errors(), 1)
+	assert.Len(t, p.requests(), 2)
+	storeToken(t, dir, p.URL, "still-valid", "second", 15*time.Second)
+	tok, err := src.Token()
+	require.NoError(t, err)
+	assert.Equal(t, "still-valid", tok.AccessToken)
+	assert.Len(t, p.requests(), 2)
+
+	// A peer restores a previously rejected token while the grant is in flight.
+	storeToken(t, dir, p.URL, "expired", "third", -time.Minute)
+	_, err = src.Token()
+	require.ErrorIs(t, err, oidcclient.ErrInvalidGrant)
+	assert.Len(t, p.requests(), 3)
+}
+
+func TestOIDCAuth_TransientRefreshBackoff(t *testing.T) {
+	var calls atomic.Int32
+	p := newTokenProvider(t, func(form url.Values) (int, string) {
+		if calls.Add(1) == 1 {
+			return http.StatusBadGateway, `{"error":"invalid_grant"}`
+		}
+		return rotating(form)
+	})
+	dir := t.TempDir()
+	storeToken(t, dir, p.URL, "expired", "stored-refresh", -time.Minute)
+	auth := oidcAuth(t, dir, p.URL, "")
+	for range 2 {
+		_, err := auth.GetRequestMetadata(t.Context())
+		require.ErrorIs(t, err, oidcclient.ErrRefresh)
+		assert.NotContains(t, err.Error(), loginHint)
+	}
+	assert.Len(t, p.requests(), 1)
+	require.Eventually(t, func() bool {
+		md, err := auth.GetRequestMetadata(t.Context())
+		return err == nil && md["authorization"] == "Bearer refreshed-access"
+	}, 5*time.Second, 25*time.Millisecond)
+	assert.Len(t, p.requests(), 2)
+}
+
+func TestDiskTokenSource_TransientStatusDoesNotRejectGrant(t *testing.T) {
+	for _, code := range []int{http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusBadGateway} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			var calls atomic.Int32
+			p := newTokenProvider(t, func(form url.Values) (int, string) {
+				if calls.Add(1) == 1 {
+					return code, `{"error":"invalid_grant"}`
+				}
+				return rotating(form)
+			})
+			dir := t.TempDir()
+			storeToken(t, dir, p.URL, "expired", "stored-refresh", -time.Minute)
+			src := oidcSource(t, dir, p.URL, nil)
+			_, err := src.Token()
+			require.ErrorIs(t, err, oidcclient.ErrRefresh)
+			require.NotErrorIs(t, err, oidcclient.ErrInvalidGrant)
+			assert.NotContains(t, err.Error(), loginHint)
+			tok, err := src.Token()
+			require.NoError(t, err)
+			assert.Equal(t, "refreshed-access", tok.AccessToken)
+		})
+	}
 }

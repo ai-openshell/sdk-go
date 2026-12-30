@@ -6,6 +6,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -123,8 +124,9 @@ type diskTokenSource struct {
 	// renewal is the renewal in progress, if any, and retryAt the
 	// earliest time to start one after a renewal failed while the token
 	// was still usable.
-	renewal *renewal
-	retryAt time.Time
+	renewal  *renewal
+	rejected oidcclient.RejectedGrants
+	retryAt  time.Time
 	// unsaved is a renewed token that could not be written; see Token.
 	unsaved *unsavedToken
 	// background counts running renewals, for tests.
@@ -179,8 +181,9 @@ func newOIDCTokenSource(cfg *Config, logger types.Logger) *diskTokenSource {
 // metadata.json. Concurrent calls share one renewal. While the token has
 // not expired, Token waits for the renewal until refreshWait after it
 // started, then returns the current token and leaves the renewal to finish
-// in the background; after a failed renewal, the next one starts no sooner
-// than refreshRetryDelay later. An expired token, including one that
+// in the background. After a transient failure the next attempt starts no sooner
+// than refreshRetryDelay later. A rejected grant waits for a new refresh
+// token on disk instead. An expired token, including one that
 // expires during that wait, is renewed before Token returns. If that fails
 // and no usable token has appeared in the file meanwhile, Token returns
 // ErrTokenLoad with the reason, such as the provider's error code or HTTP
@@ -278,12 +281,12 @@ func (d *diskTokenSource) renew(window time.Duration, seen string, force bool) *
 		d.mu.Lock()
 		d.renewal = nil
 		d.retryAt = time.Time{}
-		if r.err != nil {
+		if r.err != nil && !errors.Is(r.err, oidcclient.ErrInvalidGrant) {
 			d.retryAt = time.Now().Add(d.retryDelay)
 		}
 		d.mu.Unlock()
 		close(r.done)
-		if r.err != nil {
+		if r.err != nil && !errors.Is(r.err, oidcclient.ErrPreviouslyRejected) {
 			d.logError(r.err, "OIDC token renewal failed")
 		}
 	}()
@@ -308,6 +311,7 @@ func (d *diskTokenSource) refresh(window time.Duration, seen string) (*oauth2.To
 		Scopes:      d.scopes,
 		Window:      window,
 		FinishGrant: true,
+		Rejected:    &d.rejected,
 	})
 	if res.Granted {
 		d.observe(res.Token)
@@ -334,8 +338,11 @@ func (d *diskTokenSource) refresh(window time.Duration, seen string) (*oauth2.To
 			return t, nil
 		}
 	}
-	return nil, fmt.Errorf("%w: cannot refresh the OIDC token for gateway %q: %w; run `openshell gateway login %s`",
-		ErrTokenLoad, d.name, err, d.name)
+	err = fmt.Errorf("%w: cannot refresh the OIDC token for gateway %q: %w", ErrTokenLoad, d.name, err)
+	if errors.Is(err, oidcclient.ErrInvalidGrant) || errors.Is(err, oidcclient.ErrNotRefreshable) {
+		return nil, fmt.Errorf("%w; run `openshell gateway login %s`", err, d.name)
+	}
+	return nil, err
 }
 
 // keepUnsaved keeps the token that res says could not be written.

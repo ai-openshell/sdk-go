@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sync/singleflight"
 	"google.golang.org/grpc/status"
 
+	"github.com/ai-openshell/sdk-go/openshell/v1/internal/oidcclient"
 	"github.com/ai-openshell/sdk-go/openshell/v1/internal/oidctoken"
 	"github.com/ai-openshell/sdk-go/openshell/v1/internal/options"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
@@ -57,6 +58,10 @@ func WithLogger(l types.Logger) RefreshOption {
 	return func(c *refreshConfig) {
 		c.logger = l
 	}
+}
+
+type gatewayTokenSource interface {
+	RefreshWindow() oidctoken.RefreshWindow
 }
 
 type refreshableAuth struct {
@@ -112,9 +117,7 @@ func (r *refreshableAuth) isTokenValid() bool {
 		return true
 	}
 	leeway := r.leeway
-	if source, ok := r.source.(interface {
-		RefreshWindow() oidctoken.RefreshWindow
-	}); ok {
+	if source, ok := r.source.(gatewayTokenSource); ok {
 		leeway = time.Duration(source.RefreshWindow())
 	}
 	return time.Now().Before(r.tok.Expiry.Add(-leeway))
@@ -202,9 +205,15 @@ var errNilToken = errors.New("openshell: token source returned nil token without
 // any cooldown for retries it makes. A failure with a usable cached token
 // is logged once.
 func (r *refreshableAuth) record(tok *oauth2.Token, err error) {
+	// A rejected grant is suppressed by the source. Let the next RPC
+	// pick up a new login without waiting for transient-error backoff.
+	_, disk := r.source.(gatewayTokenSource)
+	rejected := disk && errors.Is(err, oidcclient.ErrInvalidGrant)
 	r.mu.Lock()
-	if err == nil {
-		r.tok = tok
+	if err == nil || rejected {
+		if err == nil {
+			r.tok = tok
+		}
 		r.backoff = 0
 		r.nextRetry = time.Time{}
 		r.lastErr = nil
