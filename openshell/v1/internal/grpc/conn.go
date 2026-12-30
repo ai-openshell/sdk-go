@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -44,16 +45,20 @@ type TLSParams struct {
 // NewConnection creates a gRPC client connection.
 // The address may include an http:// or https:// scheme (as written by the
 // upstream gateway). The scheme drives transport selection: http:// uses
-// plaintext, https:// or no scheme uses TLS.
+// plaintext, https:// or no scheme uses TLS. As in any URL, a trailing slash
+// is ignored and http:// without a port means port 80.
 func NewConnection(address string, tlsCfg *TLSParams, auth credentials.PerRPCCredentials, options ...grpc.DialOption) (*grpc.ClientConn, error) {
-	usePlaintext := false
-	if strings.HasPrefix(address, "http://") {
-		usePlaintext = true
-		address = strings.TrimPrefix(address, "http://")
-	} else {
-		address = strings.TrimPrefix(address, "https://")
-	}
 	opts := []grpc.DialOption{grpc.WithKeepaliveParams(keepaliveParams)}
+	address, usePlaintext := strings.CutPrefix(address, "http://")
+	address = strings.TrimSuffix(strings.TrimPrefix(address, "https://"), "/")
+	if usePlaintext {
+		// gRPC dials port 443 by default. This only parses for a bare host, so
+		// addresses with a port and unix or tunnel targets stay as they are.
+		if host, _, err := net.SplitHostPort(address + ":80"); err == nil && host != "" {
+			opts = append(opts, grpc.WithAuthority(address))
+			address += ":80"
+		}
+	}
 
 	if usePlaintext {
 		if tlsCfg != nil && (tlsCfg.CAFile != "" || tlsCfg.CertFile != "" || tlsCfg.KeyFile != "") {
