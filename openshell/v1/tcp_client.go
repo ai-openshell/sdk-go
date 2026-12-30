@@ -293,7 +293,9 @@ func (tl *tunnelListener) bridge(local net.Conn, tunnel io.ReadWriteCloser) {
 		if err == nil {
 			err = halfClose(tunnel)
 		}
-		if err != nil {
+		// io.EOF from a tunnel write means the RPC has already ended. The rest
+		// of the reply may still be queued, so the download side closes.
+		if err != nil && !errors.Is(err, io.EOF) {
 			closeBoth()
 		}
 	}()
@@ -302,7 +304,14 @@ func (tl *tunnelListener) bridge(local net.Conn, tunnel io.ReadWriteCloser) {
 	if tl.cfg.halfCloseIdleTimeout > 0 {
 		dst = reply
 	}
-	_, _ = io.Copy(dst, tunnel)
+	if _, err := io.Copy(dst, tunnel); err == nil && halfClose(local) == nil {
+		// Closing a socket that has unread input resets it, and the client can
+		// lose the end of the reply. Discard what it still sends for a moment.
+		_ = tunnel.Close()
+		_ = local.SetReadDeadline(time.Now().Add(lingerTimeout))
+		<-uploadDone
+		_, _ = io.Copy(io.Discard, local)
+	}
 	closeBoth()
 	<-uploadDone
 }
@@ -376,6 +385,10 @@ func (w *tcpReplyWriter) idleState() (remaining time.Duration, writing bool) {
 	defer w.mu.Unlock()
 	return w.idleTimeout - time.Since(w.lastWrite), w.writing
 }
+
+// lingerTimeout bounds how long a finished forward waits for its local client
+// to stop sending.
+const lingerTimeout = 500 * time.Millisecond
 
 // halfClose shuts down the write side and leaves reads open. Writers that
 // cannot half-close are closed outright so the peer still observes EOF.

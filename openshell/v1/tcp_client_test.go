@@ -1674,6 +1674,37 @@ func TestTCPListen_ServerCompletionTearsDown(t *testing.T) {
 	}
 }
 
+// A service can answer and close before it has read the whole request, like an
+// HTTP server that rejects a large upload with a 413.
+func TestTCPListen_EarlyReplyDuringUpload(t *testing.T) {
+	response := bytes.Repeat([]byte("RESPONSE"), 256*1024)
+	client, cleanup := setupTCPTest(t, &completedReplyServer{response: response})
+	defer cleanup()
+
+	ln, err := client.Listen(context.Background(), "default", "my-sandbox", 8080, 0)
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+
+	uploadErr := make(chan error, 1)
+	go func() {
+		_, err := conn.Write(make([]byte, 16*1024*1024))
+		uploadErr <- err
+	}()
+	// Let the RPC end while most of the reply is still unread.
+	time.Sleep(100 * time.Millisecond)
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	body, err := io.ReadAll(conn)
+	require.NoError(t, err)
+	require.Equal(t, len(response), len(body))
+	assert.True(t, bytes.Equal(response, body))
+	require.NoError(t, <-uploadErr)
+}
+
 func TestTCPListen_HalfCloseIdleTimeoutOptions(t *testing.T) {
 	client, cleanup := setupTCPTest(t, newMockTCPServer())
 	defer cleanup()
