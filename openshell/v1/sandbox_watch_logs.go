@@ -121,6 +121,11 @@ func (s *sandboxClient) runWatchLogs(ctx context.Context, w *watcher[*WatchLogEv
 			continue
 		}
 
+		// The server can wrap a caller's resume cursor in a different cursor
+		// space (for example, `pj1:...` wrapping `sl1:...`). Keep a
+		// per-connection high-water mark so cursors from different spaces are
+		// never compared against each other.
+		streamCursor := ""
 		reconnect := false
 		for {
 			ev, recvErr := stream.Recv()
@@ -144,14 +149,15 @@ func (s *sandboxClient) runWatchLogs(ctx context.Context, w *watcher[*WatchLogEv
 			// initial delay forever.
 			backoff = watchLogsInitialBackoff
 			// The gateway delivers log and platform events in cursor order
-			// across both sources: it merges what each source has queued and
-			// withholds anything above its publication watermark, so a
-			// higher cursor is never sent ahead of a lower one still in
-			// flight. Comparing instead of assigning is defensive: the proto
-			// contract is to keep the greater cursor, and a rewind would
-			// replay already-delivered events after a reconnect.
-			if item.Cursor > cursor {
-				cursor = item.Cursor
+			// across both sources within a connection: comparing instead of
+			// assigning keeps the per-connection high-water mark monotonic
+			// without letting a resume token from an earlier cursor space
+			// mask newer wrapped cursors.
+			if item.Cursor > streamCursor {
+				streamCursor = item.Cursor
+			}
+			if streamCursor != "" {
+				cursor = streamCursor
 			}
 			if !w.emit(ctx, Event[*WatchLogEvent]{Type: EventAdded, Object: item}) {
 				return

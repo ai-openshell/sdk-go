@@ -317,6 +317,57 @@ func TestWatchLogs_CursorIsHighWaterMark(t *testing.T) {
 	assert.Equal(t, "0000000005", requests[1].GetResumeAfterCursor())
 }
 
+func TestWatchLogs_ResumesFromWrappedCursorAfterReconnect(t *testing.T) {
+	raw := "sl1:11111111-1111-4111-8111-111111111111:00000000000000000001"
+	wrapped2 := "pj1:00000000000000000000:sl1:11111111-1111-4111-8111-111111111111:00000000000000000002"
+	wrapped3 := "pj1:00000000000000000000:sl1:11111111-1111-4111-8111-111111111111:00000000000000000003"
+
+	mock := watchLogsMock()
+	mock.watchFunc = func(attempt int, _ *pb.WatchSandboxRequest, stream grpc.ServerStreamingServer[pb.SandboxStreamEvent]) error {
+		switch attempt {
+		case 0:
+			if err := stream.Send(warningEvent("no resumable payload yet")); err != nil {
+				return err
+			}
+			return status.Error(codes.Unavailable, "connection reset")
+		case 1:
+			if err := stream.Send(logEvent(wrapped3, "latest")); err != nil {
+				return err
+			}
+			if err := stream.Send(logEvent(wrapped2, "earlier")); err != nil {
+				return err
+			}
+			return status.Error(codes.Unavailable, "connection reset")
+		default:
+			return nil
+		}
+	}
+	client, cleanup := setupSandboxTest(t, mock)
+	defer cleanup()
+
+	w, err := client.WatchLogs(context.Background(), "default", "sb-1", WatchLogsOptions{
+		FollowLogs:        true,
+		FollowEvents:      true,
+		ResumeAfterCursor: raw,
+	})
+	require.NoError(t, err)
+	defer w.Stop()
+
+	events := drainWatchLogs(t, w)
+	require.Len(t, events, 3)
+	assert.Equal(t, WatchLogKindWarning, events[0].Object.Kind)
+	assert.Equal(t, wrapped3, events[1].Object.Cursor)
+	assert.Equal(t, wrapped2, events[2].Object.Cursor)
+
+	mock.mu.Lock()
+	requests := mock.watchRequests
+	mock.mu.Unlock()
+	require.Len(t, requests, 3)
+	assert.Equal(t, raw, requests[0].GetResumeAfterCursor())
+	assert.Equal(t, raw, requests[1].GetResumeAfterCursor())
+	assert.Equal(t, wrapped3, requests[2].GetResumeAfterCursor())
+}
+
 func TestWatchLogs_WarningDoesNotAdvanceCursor(t *testing.T) {
 	mock := watchLogsMock()
 	mock.watchFunc = func(attempt int, _ *pb.WatchSandboxRequest, stream grpc.ServerStreamingServer[pb.SandboxStreamEvent]) error {
