@@ -5,12 +5,17 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"net"
 	"testing"
+	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/test/bufconn"
 )
 
 func TestNewConnectionHTTPSchemeUsesPlaintext(t *testing.T) {
@@ -97,4 +102,73 @@ func (a *testTokenAuth) GetRequestMetadata(_ context.Context, _ ...string) (map[
 
 func (a *testTokenAuth) RequireTransportSecurity() bool {
 	return a.requireSecurity
+}
+
+func TestNewConnectionDialedAddress(t *testing.T) {
+	for address, want := range map[string]string{
+		"http://192.0.2.1":                "192.0.2.1:80",
+		"http://192.0.2.1/":               "192.0.2.1:80",
+		"http://[2001:db8::1]":            "[2001:db8::1]:80",
+		"http://192.0.2.1:8080":           "192.0.2.1:8080",
+		"http://192.0.2.1:8080/":          "192.0.2.1:8080",
+		"https://192.0.2.1":               "192.0.2.1:443",
+		"https://192.0.2.1/":              "192.0.2.1:443",
+		"https://192.0.2.1:8443/":         "192.0.2.1:8443",
+		"192.0.2.1":                       "192.0.2.1:443",
+		"192.0.2.1:8443":                  "192.0.2.1:8443",
+		"http://unix:///tmp/gateway.sock": "unix:///tmp/gateway.sock",
+	} {
+		t.Run(address, func(t *testing.T) {
+			dialed := make(chan string, 1)
+			conn, err := NewConnection(address, nil, nil, grpc.WithContextDialer(func(_ context.Context, addr string) (net.Conn, error) {
+				select {
+				case dialed <- addr:
+				default:
+				}
+				return nil, errors.New("not dialing")
+			}))
+			require.NoError(t, err)
+			defer func() { _ = conn.Close() }()
+
+			conn.Connect()
+			select {
+			case got := <-dialed:
+				assert.Equal(t, want, got)
+			case <-time.After(5 * time.Second):
+				t.Fatal("nothing was dialed")
+			}
+		})
+	}
+}
+
+// The default port stays out of :authority, so host rules in a proxy that
+// match the plain host keep working.
+func TestNewConnectionDefaultPortKeepsAuthority(t *testing.T) {
+	authority := make(chan []string, 1)
+	srv := grpc.NewServer(grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
+		md, _ := metadata.FromIncomingContext(stream.Context())
+		authority <- md.Get(":authority")
+		return nil
+	}))
+	lis := bufconn.Listen(64 * 1024)
+	go func() { _ = srv.Serve(lis) }()
+	defer srv.Stop()
+
+	conn, err := NewConnection("http://192.0.2.1", nil, nil, grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+		return lis.DialContext(ctx)
+	}))
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream, err := conn.NewStream(ctx, &grpc.StreamDesc{ServerStreams: true}, "/test.Service/Method")
+	require.NoError(t, err)
+	require.NoError(t, stream.CloseSend())
+	select {
+	case got := <-authority:
+		assert.Equal(t, []string{"192.0.2.1"}, got)
+	case <-ctx.Done():
+		t.Fatal("the server never saw the call")
+	}
 }
