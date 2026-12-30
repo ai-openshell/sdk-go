@@ -5,6 +5,7 @@ package oidcclient
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -115,6 +116,25 @@ func Fresh(tok *oauth2.Token, window time.Duration) bool {
 	return tok.Expiry.IsZero() || !tok.Expiry.Round(0).Add(-window).Before(now())
 }
 
+// RejectedGrants keeps fingerprints for the two most recent rejections,
+// covering both the original grant and a peer retry. Keep one per token
+// source, scoped to a single directory.
+// Refresh accesses it under the directory lock.
+type RejectedGrants struct {
+	last, previous [sha256.Size]byte
+}
+
+func (r *RejectedGrants) contains(token string) bool {
+	if r == nil {
+		return false
+	}
+	digest := sha256.Sum256([]byte(token))
+	return digest == r.last || digest == r.previous
+}
+
+// ErrPreviouslyRejected indicates that no new request was made.
+var ErrPreviouslyRejected = fmt.Errorf("previously rejected: %w", ErrInvalidGrant)
+
 // Request describes a refresh of the token stored in a directory.
 type Request struct {
 	// Dir is the directory that holds oidc_token.json.
@@ -140,6 +160,9 @@ type Request struct {
 	// cut off before the response arrives loses the new tokens.
 	// HTTPClient's timeout still bounds each request.
 	FinishGrant bool
+
+	// Rejected, if set, prevents retrying a rejected grant on later calls.
+	Rejected *RejectedGrants
 }
 
 // Result is the token Refresh returns.
@@ -211,6 +234,9 @@ func Refresh(ctx context.Context, req Request) (Result, error) {
 		return Result{}, fmt.Errorf("%w: it has no refresh token", ErrNotRefreshable)
 	}
 	stored := *current
+	if req.Rejected.contains(stored.RefreshToken) {
+		return Result{}, fmt.Errorf("%w: %w", ErrNotRefreshable, ErrPreviouslyRejected)
+	}
 
 	if err := checkWritable(req.Dir); err != nil {
 		return Result{}, err
@@ -225,7 +251,16 @@ func Refresh(ctx context.Context, req Request) (Result, error) {
 	if req.FinishGrant {
 		grantCtx = context.WithoutCancel(ctx)
 	}
-	tok, err := refreshToken(grantCtx, provider.TokenEndpoint, req.ClientID, stored.RefreshToken, req.Scopes)
+	// The file may change while waiting for the lock or after the first
+	// grant. Remember the credential actually sent, including on retry.
+	grant := func(token string) (*oauth2.Token, error) {
+		tok, err := refreshToken(grantCtx, provider.TokenEndpoint, req.ClientID, token, req.Scopes)
+		if req.Rejected != nil && errors.Is(err, ErrInvalidGrant) {
+			req.Rejected.previous, req.Rejected.last = req.Rejected.last, sha256.Sum256([]byte(token))
+		}
+		return tok, err
+	}
+	tok, err := grant(stored.RefreshToken)
 	if errors.Is(err, ErrInvalidGrant) {
 		peer, readErr := ReadToken(req.Dir)
 		if readErr != nil || peer == nil || !sameClient(peer, req) {
@@ -234,11 +269,11 @@ func Refresh(ctx context.Context, req Request) (Result, error) {
 		if peerTok := peer.Token(); Fresh(peerTok, req.Window) {
 			return Result{Token: peerTok}, nil
 		}
-		if peer.RefreshToken == "" || peer.RefreshToken == stored.RefreshToken {
+		if peer.RefreshToken == "" || peer.RefreshToken == stored.RefreshToken || req.Rejected.contains(peer.RefreshToken) {
 			return Result{}, fmt.Errorf("%w: %w", ErrNotRefreshable, err)
 		}
 		stored = *peer
-		tok, err = refreshToken(grantCtx, provider.TokenEndpoint, req.ClientID, stored.RefreshToken, req.Scopes)
+		tok, err = grant(stored.RefreshToken)
 	}
 	if err != nil {
 		return Result{}, err
@@ -399,12 +434,16 @@ func refreshToken(ctx context.Context, tokenEndpoint, clientID, refresh string, 
 		return nil, fmt.Errorf("%w: failed to read token response: %v", ErrRefresh, err)
 	}
 
-	// An error page from a proxy is not JSON; its status still says what
-	// happened. So an error code is reported whatever the status, and a
-	// body that is not JSON only for a 200 response.
+	// Report the HTTP status for a non-JSON error page from a proxy.
 	var tokResp grantResponse
 	jsonErr := json.Unmarshal(body, &tokResp)
+	// Do not permanently suppress retries on a timeout or a proxy error,
+	// even if the body contains an OAuth error code.
 	if tokResp.Error == "invalid_grant" {
+		code := resp.StatusCode
+		if code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= http.StatusInternalServerError {
+			return nil, fmt.Errorf("%w: HTTP %d", ErrRefresh, code)
+		}
 		return nil, fmt.Errorf("%w: %w", ErrRefresh, ErrInvalidGrant)
 	}
 	if code := tokResp.Error; code != "" {
