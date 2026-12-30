@@ -104,7 +104,7 @@ func TestBuildAuthURL(t *testing.T) {
 	challenge := codeChallengeS256(verifier)
 	scopes := []string{"openid", "profile"}
 
-	authURL := buildAuthURL(authEndpoint, clientID, redirectURI, state, challenge, scopes)
+	authURL := buildAuthURL(authEndpoint, clientID, redirectURI, state, challenge, scopes, "")
 
 	parsed, err := url.Parse(authURL)
 	require.NoError(t, err)
@@ -127,6 +127,7 @@ func TestBuildAuthURL_NoPKCE(t *testing.T) {
 		"state",
 		"", // empty challenge = no PKCE
 		[]string{"openid"},
+		"",
 	)
 
 	parsed, err := url.Parse(authURL)

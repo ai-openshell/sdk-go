@@ -75,6 +75,9 @@ func DeviceLogin(ctx context.Context, opts ...LoginOption) (*oauth2.Token, error
 		}
 		cfg.issuer = gwCfg.OIDCIssuer
 		cfg.clientID = gwCfg.OIDCClientID
+		if !cfg.audienceSet {
+			cfg.audience = gwCfg.OIDCAudience
+		}
 		cfg.applyGatewayScopes(gwCfg)
 	}
 
@@ -106,7 +109,7 @@ func DeviceLogin(ctx context.Context, opts ...LoginOption) (*oauth2.Token, error
 	}
 
 	// Request a device code from the provider.
-	deviceResp, err := requestDeviceCode(ctx, provider.DeviceAuthorizationEndpoint, cfg.clientID, cfg.scopes)
+	deviceResp, err := requestDeviceCode(ctx, provider.DeviceAuthorizationEndpoint, cfg.clientID, cfg.scopes, cfg.audience)
 	if err != nil {
 		return nil, err
 	}
@@ -143,12 +146,15 @@ func DeviceLogin(ctx context.Context, opts ...LoginOption) (*oauth2.Token, error
 // requestDeviceCode sends a POST to the device authorization endpoint
 // and returns the parsed response containing the device code, user
 // code, and verification URI.
-func requestDeviceCode(ctx context.Context, endpoint, clientID string, scopes []string) (*deviceAuthResponse, error) {
+func requestDeviceCode(ctx context.Context, endpoint, clientID string, scopes []string, audience string) (*deviceAuthResponse, error) {
 	data := url.Values{
 		"client_id": {clientID},
 	}
 	if len(scopes) > 0 {
 		data.Set("scope", strings.Join(scopes, " "))
+	}
+	if audience != "" {
+		data.Set("audience", audience)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(data.Encode()))
