@@ -97,6 +97,22 @@ func TestSecretUpdateRejectsResourceVersionMismatch(t *testing.T) {
 	assert.True(t, types.IsConflict(err))
 }
 
+func TestSecretUpdateConcurrentSameVersionSucceedsOnce(t *testing.T) {
+	client, store := newTestSecretClient()
+	store.Insert("default", &types.Secret{Name: "api-key", ResourceVersion: 1})
+	description := "new description"
+
+	for version := uint64(1); version <= 200; version++ {
+		assert.Equal(t, 1, countSuccesses(t, func() error {
+			_, err := client.Update(context.Background(), "default", "api-key", &types.SecretUpdate{
+				ExpectedResourceVersion: version,
+				Description:             &description,
+			})
+			return err
+		}))
+	}
+}
+
 func TestSecretUpdateNoOpPreservesResourceVersion(t *testing.T) {
 	client, store := newTestSecretClient()
 	store.Insert("default", &types.Secret{

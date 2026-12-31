@@ -291,6 +291,10 @@ type fakeSandboxClient struct {
 	templateStore *objectStore[*types.SandboxWorkloadTemplate]
 	broadcaster   *watchBroadcaster[*types.Sandbox]
 	closedFunc    func() bool
+
+	// mu is held from read to write, so that changes to a stored sandbox do
+	// not overwrite each other.
+	mu sync.Mutex
 }
 
 var _ v1.SandboxInterface = (*fakeSandboxClient)(nil)
@@ -496,6 +500,8 @@ func (c *fakeSandboxClient) Stop(_ context.Context, workspace, name string) (*ty
 		return nil, &types.StatusError{Code: types.ErrorUnavailable, Message: "client is closed"}
 	}
 
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	sb, err := c.store.Get(workspace, name)
 	if err != nil {
 		return nil, err
@@ -523,6 +529,8 @@ func (c *fakeSandboxClient) Start(_ context.Context, workspace, name string) (*t
 		return nil, &types.StatusError{Code: types.ErrorUnavailable, Message: "client is closed"}
 	}
 
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	sb, err := c.store.Get(workspace, name)
 	if err != nil {
 		return nil, err
@@ -589,6 +597,8 @@ func (c *fakeSandboxClient) transitionFrom(workspace, name string, target types.
 		return nil, &types.StatusError{Code: types.ErrorUnavailable, Message: "client is closed"}
 	}
 
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	sb, err := c.store.Get(workspace, name)
 	if err != nil {
 		return nil, err
@@ -636,6 +646,8 @@ func (c *fakeSandboxClient) WaitStopped(ctx context.Context, workspace, name str
 	default:
 	}
 
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	sb, err := c.store.Get(workspace, name)
 	if err != nil {
 		return nil, err
@@ -667,6 +679,8 @@ func (c *fakeSandboxClient) Delete(_ context.Context, workspace, name string, op
 		return nil, &types.StatusError{Code: types.ErrorUnavailable, Message: "client is closed"}
 	}
 
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	deleted, existed := c.store.DeleteAndGet(workspace, name)
 	if !existed {
 		return deletionResult(false, "", opts)
@@ -702,6 +716,8 @@ func (c *fakeSandboxClient) WaitReady(ctx context.Context, workspace, name strin
 	default:
 	}
 
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	sb, err := c.store.Get(workspace, name)
 	if err != nil {
 		return nil, err
@@ -812,15 +828,22 @@ func newProviderReceipt(kind types.ProviderMutationKind, workspace, sandboxName,
 
 // AttachProvider adds a provider name to the sandbox's Spec.Providers list.
 // If the provider is already attached, Attached is false (idempotent).
+// A non-zero expectedResourceVersion that is not the current one returns
+// Conflict.
 // The sandbox's ResourceVersion is incremented and a MODIFIED event is
 // broadcast.
-func (c *fakeSandboxClient) AttachProvider(_ context.Context, workspace, sandboxName, providerName string, _ uint64) (*types.AttachProviderResult, error) {
+func (c *fakeSandboxClient) AttachProvider(_ context.Context, workspace, sandboxName, providerName string, expectedResourceVersion uint64) (*types.AttachProviderResult, error) {
 	if c.closedFunc() {
 		return nil, &types.StatusError{Code: types.ErrorUnavailable, Message: "client is closed"}
 	}
 
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	sb, err := c.store.Get(workspace, sandboxName)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkResourceVersion("sandbox", sandboxName, expectedResourceVersion, sb.ResourceVersion); err != nil {
 		return nil, err
 	}
 
@@ -857,15 +880,22 @@ func (c *fakeSandboxClient) AttachProvider(_ context.Context, workspace, sandbox
 
 // DetachProvider removes a provider name from the sandbox's Spec.Providers
 // list. If the provider is not attached, Detached is false (idempotent).
+// A non-zero expectedResourceVersion that is not the current one returns
+// Conflict.
 // The sandbox's ResourceVersion is incremented and a MODIFIED event is
 // broadcast when a provider is actually removed.
-func (c *fakeSandboxClient) DetachProvider(_ context.Context, workspace, sandboxName, providerName string, _ uint64) (*types.DetachProviderResult, error) {
+func (c *fakeSandboxClient) DetachProvider(_ context.Context, workspace, sandboxName, providerName string, expectedResourceVersion uint64) (*types.DetachProviderResult, error) {
 	if c.closedFunc() {
 		return nil, &types.StatusError{Code: types.ErrorUnavailable, Message: "client is closed"}
 	}
 
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	sb, err := c.store.Get(workspace, sandboxName)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkResourceVersion("sandbox", sandboxName, expectedResourceVersion, sb.ResourceVersion); err != nil {
 		return nil, err
 	}
 
