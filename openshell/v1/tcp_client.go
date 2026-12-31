@@ -174,11 +174,28 @@ type tunnelListener struct {
 // goroutine, so a slow or hung tunnel setup never delays other clients.
 func (tl *tunnelListener) acceptLoop() {
 	defer tl.wg.Done()
+	var delay time.Duration
 	for {
 		conn, err := tl.inner.Accept()
 		if err != nil {
+			// Some errors pass, such as running out of file descriptors. Wait
+			// and try again, with the same delays as net/http's Server.
+			var temp interface{ Temporary() bool }
+			if errors.As(err, &temp) && temp.Temporary() {
+				delay = min(max(2*delay, 5*time.Millisecond), time.Second)
+				select {
+				case <-tl.ctx.Done():
+					return
+				case <-time.After(delay):
+				}
+				continue
+			}
+			// Close the port, so that new clients are refused instead of
+			// waiting for an Accept that never comes.
+			_ = tl.inner.Close()
 			return
 		}
+		delay = 0
 
 		tl.mu.Lock()
 		if tl.closing {
@@ -409,7 +426,10 @@ func (tl *tunnelListener) Close() error {
 		tl.mu.Lock()
 		tl.closing = true
 		tl.mu.Unlock()
-		tl.closeErr = tl.inner.Close()
+		// acceptLoop has already closed the port if accepting failed for good.
+		if err := tl.inner.Close(); !errors.Is(err, net.ErrClosed) {
+			tl.closeErr = err
+		}
 		tl.cancel()
 		tl.wg.Wait()
 	})

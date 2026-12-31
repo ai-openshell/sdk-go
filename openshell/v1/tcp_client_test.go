@@ -12,7 +12,9 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	pb "github.com/ai-openshell/sdk-go/proto/openshellv1"
@@ -2026,4 +2028,124 @@ func TestTCPListen_FailedSetupClosesConn(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = c.Close() }()
 	requireEOF(t, c, 2*time.Second)
+}
+
+// scriptedListener returns the next entry of errs from each Accept. A nil
+// entry, or none left, accepts as usual.
+type scriptedListener struct {
+	net.Listener
+	errs []error
+}
+
+func (l *scriptedListener) Accept() (net.Conn, error) {
+	if len(l.errs) > 0 {
+		err := l.errs[0]
+		l.errs = l.errs[1:]
+		if err != nil {
+			return nil, &net.OpError{Op: "accept", Net: "tcp", Err: err}
+		}
+	}
+	return l.Listener.Accept()
+}
+
+func startScriptedListen(t *testing.T, client *tcpClient, errs ...error) *tunnelListener {
+	t.Helper()
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	tl := &tunnelListener{
+		inner:       &scriptedListener{Listener: inner, errs: errs},
+		ctx:         ctx,
+		cancel:      cancel,
+		tcp:         client,
+		sandboxName: "my-sandbox",
+		remotePort:  8080,
+	}
+	tl.wg.Add(1)
+	go tl.acceptLoop()
+	t.Cleanup(func() { _ = tl.Close() })
+	return tl
+}
+
+func TestTCPListen_TemporaryAcceptError(t *testing.T) {
+	client, cleanup := setupTCPTest(t, newMockTCPServer())
+	defer cleanup()
+
+	tl := startScriptedListen(t, client, syscall.EMFILE, syscall.ENFILE)
+	require.NoError(t, echoOnce(tl.Addr().String(), "hello"))
+}
+
+func TestTCPListen_PermanentAcceptError(t *testing.T) {
+	client, cleanup := setupTCPTest(t, newMockTCPServer())
+	defer cleanup()
+
+	tl := startScriptedListen(t, client, nil, errors.New("accept failed"))
+	addr := tl.Addr().String()
+	conn, err := net.Dial("tcp", addr)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+
+	require.Eventually(t, func() bool {
+		c, err := net.Dial("tcp", addr)
+		if err == nil {
+			_ = c.Close()
+		}
+		return err != nil
+	}, 2*time.Second, 10*time.Millisecond, "the port stayed open with nothing accepting")
+
+	// The connection accepted before the error keeps working.
+	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+	_, err = conn.Write([]byte("hello"))
+	require.NoError(t, err)
+	buf := make([]byte, 5)
+	_, err = io.ReadFull(conn, buf)
+	require.NoError(t, err)
+	assert.Equal(t, "hello", string(buf))
+
+	require.NoError(t, tl.Close())
+}
+
+// exhaustedListener fails every Accept as if the process had no free file
+// descriptors, and records when it was called.
+type exhaustedListener struct {
+	net.Listener
+	calls []time.Time
+}
+
+func (l *exhaustedListener) Accept() (net.Conn, error) {
+	l.calls = append(l.calls, time.Now())
+	return nil, &net.OpError{Op: "accept", Net: "tcp", Err: syscall.EMFILE}
+}
+
+func (l *exhaustedListener) Close() error { return nil }
+
+func TestTCPListen_AcceptBackoff(t *testing.T) {
+	for name, stop := range map[string]func(*tunnelListener){
+		"close":  func(tl *tunnelListener) { _ = tl.Close() },
+		"cancel": func(tl *tunnelListener) { tl.cancel() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				inner := &exhaustedListener{}
+				tl := &tunnelListener{inner: inner, ctx: ctx, cancel: cancel}
+				tl.wg.Add(1)
+				go tl.acceptLoop()
+
+				// The tenth call comes after 2.275 s, and the next a second later.
+				time.Sleep(2500 * time.Millisecond)
+				stopped := time.Now()
+				stop(tl)
+				tl.wg.Wait()
+				assert.Zero(t, time.Since(stopped), "stopping waited for the backoff")
+
+				var delays []int64
+				for i := 1; i < len(inner.calls); i++ {
+					delays = append(delays, inner.calls[i].Sub(inner.calls[i-1]).Milliseconds())
+				}
+				assert.Equal(t, []int64{5, 10, 20, 40, 80, 160, 320, 640, 1000}, delays)
+			})
+		})
+	}
 }
