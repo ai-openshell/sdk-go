@@ -479,6 +479,7 @@ func (c *fakeSandboxClient) List(workspace string, opts ...v1.ListOptions) (*v1.
 	if len(opts) > 0 && opts[0].AllWorkspaces {
 		items = c.store.ListAll()
 	}
+	sortForList(items, func(sb *types.Sandbox) time.Time { return sb.CreatedAt }, sandboxName)
 	return newSlicePager(items, options.PageSize, options.PageToken)
 }
 

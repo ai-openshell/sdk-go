@@ -133,6 +133,7 @@ func (c *fakeProviderClient) List(workspace string, opts ...v1.ListOptions) (*v1
 	items = slices.DeleteFunc(items, func(p *types.Provider) bool {
 		return !labelsMatchSelector(p.Labels, selector)
 	})
+	sortForList(items, func(p *types.Provider) time.Time { return p.CreatedAt }, providerName)
 	return newSlicePager(items, options.PageSize, options.PageToken)
 }
 
