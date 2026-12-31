@@ -13,7 +13,9 @@ import (
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 	pb "github.com/ai-openshell/sdk-go/proto/openshellv1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 const defaultPollInterval = 500 * time.Millisecond
@@ -466,15 +468,19 @@ func (s *sandboxClient) Watch(ctx context.Context, workspace, name string, opts 
 		defer streamCancel()
 		ev := first
 		isFirst := true
+		var last *pb.Sandbox
+		deleted := false
 		for {
 			if sbPayload, ok := ev.Payload.(*pb.SandboxStreamEvent_Sandbox); ok && sbPayload.Sandbox != nil {
-				sandbox := converter.SandboxFromProto(sbPayload.Sandbox)
+				last = sbPayload.Sandbox
+				sandbox := converter.SandboxFromProto(last)
 				eventType := EventModified
 				if isFirst {
 					eventType = EventAdded
 					isFirst = false
 				} else if sandbox.Status.Phase == SandboxDeleting {
 					eventType = EventDeleted
+					deleted = true
 				}
 				if !w.emit(streamCtx, Event[*Sandbox]{Type: eventType, Object: sandbox}) {
 					return
@@ -487,6 +493,14 @@ func (s *sandboxClient) Watch(ctx context.Context, workspace, name string, opts 
 			var recvErr error
 			ev, recvErr = stream.Recv()
 			if recvErr != nil {
+				// NotFound after a snapshot means the sandbox was deleted.
+				// The gateway may never have sent the Deleting phase.
+				if last != nil && status.Code(recvErr) == codes.NotFound {
+					if !deleted {
+						w.emit(streamCtx, Event[*Sandbox]{Type: EventDeleted, Object: converter.SandboxFromProto(last)})
+					}
+					return
+				}
 				// A cancelled stream after Stop or ctx cancellation is the
 				// caller's own doing, not a failure to report.
 				if recvErr != io.EOF && !w.stopped() && streamCtx.Err() == nil {
