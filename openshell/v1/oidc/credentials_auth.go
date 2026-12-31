@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/oauth2"
 	"golang.org/x/sync/singleflight"
+	"google.golang.org/grpc/status"
 
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 )
@@ -21,6 +22,21 @@ type clientCredentialsAuth struct {
 	mu    sync.Mutex
 	token *oauth2.Token
 	group singleflight.Group
+}
+
+// tokenWaitError is returned when a call's context ends while it waits for a
+// token. It wraps the context's error and carries the matching gRPC status, so
+// the call fails with DeadlineExceeded or Canceled rather than Unauthenticated.
+type tokenWaitError struct{ err error }
+
+func (e tokenWaitError) Error() string {
+	return "oidc: waiting for a client credentials token: " + e.err.Error()
+}
+
+func (e tokenWaitError) Unwrap() error { return e.err }
+
+func (e tokenWaitError) GRPCStatus() *status.Status {
+	return status.New(status.FromContextError(e.err).Code(), e.Error())
 }
 
 // NewClientCredentialsAuth returns a renewable, memory-only client-credentials
@@ -45,7 +61,7 @@ func (a *clientCredentialsAuth) GetRequestMetadata(ctx context.Context, _ ...str
 	})
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, tokenWaitError{ctx.Err()}
 	case exchange := <-result:
 		if exchange.Err != nil {
 			return nil, exchange.Err

@@ -128,7 +128,9 @@ runs until it completes or the context is cancelled.
 
 `NewClientCredentialsAuth` renews tokens in the background, where no
 caller context can cancel the exchange. It always bounds each exchange:
-by `WithTimeout` when positive, otherwise by the 2 minute default.
+by `WithTimeout` when positive, otherwise by the 2 minute default. An RPC
+whose context ends while it waits for a token fails with DeadlineExceeded
+or Canceled, not Unauthenticated.
 
 `ErrTimeout` covers only the interactive flows. When a client credentials
 exchange runs out of time or its context is cancelled, the error matches

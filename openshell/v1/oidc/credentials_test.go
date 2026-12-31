@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -22,7 +23,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 
+	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 	"github.com/ai-openshell/sdk-go/openshell/v1/gateway"
 	"github.com/ai-openshell/sdk-go/openshell/v1/internal/oidcclient"
 )
@@ -596,6 +600,80 @@ func TestClientCredentialsAuthCancellationDoesNotPoisonSharedExchange(t *testing
 	assert.ErrorIs(t, <-first, context.Canceled)
 	close(release)
 	require.NoError(t, <-second)
+}
+
+// TestClientCredentialsAuthEndedWaitIsNotUnauthenticated checks that an RPC
+// whose context ends while it waits for a slow provider fails with the
+// context's status, so callers do not mistake it for a rejected login.
+func TestClientCredentialsAuthEndedWaitIsNotUnauthenticated(t *testing.T) {
+	tests := []struct {
+		name string
+		end  func(ctx context.Context, waiting <-chan struct{}) (context.Context, context.CancelFunc)
+		is   func(error) bool
+	}{
+		{
+			name: "deadline",
+			end: func(ctx context.Context, _ <-chan struct{}) (context.Context, context.CancelFunc) {
+				return context.WithTimeout(ctx, 500*time.Millisecond)
+			},
+			is: v1.IsDeadlineExceeded,
+		},
+		{
+			name: "cancel",
+			end: func(ctx context.Context, waiting <-chan struct{}) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(ctx)
+				go func() {
+					<-waiting
+					cancel()
+				}()
+				return ctx, cancel
+			},
+			is: v1.IsCancelled,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			oidcclient.ResetDiscoveryCache()
+			waiting := make(chan struct{})
+			release := make(chan struct{})
+			var once sync.Once
+			issuer := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				once.Do(func() { close(waiting) })
+				<-release
+			}))
+			t.Cleanup(issuer.Close)
+			t.Cleanup(func() { close(release) })
+
+			// Borrow httptest's self-signed certificate for the gRPC listener.
+			certSrv := httptest.NewTLSServer(http.NotFoundHandler())
+			cert := certSrv.TLS.Certificates[0]
+			certSrv.Close()
+			lis, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			srv := grpc.NewServer(grpc.Creds(credentials.NewServerTLSFromCert(&cert)))
+			go func() { _ = srv.Serve(lis) }()
+			t.Cleanup(srv.Stop)
+
+			auth, err := NewClientCredentialsAuth(
+				WithIssuer(issuer.URL), WithClientID("client"), WithClientSecret("secret"),
+			)
+			require.NoError(t, err)
+			client, err := v1.NewClient(v1.Config{
+				Address: lis.Addr().String(),
+				TLS:     &v1.TLSConfig{Insecure: true},
+				Auth:    auth,
+			})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = client.Close() })
+
+			ctx, cancel := tt.end(context.Background(), waiting)
+			defer cancel()
+			_, err = client.Health().Check(ctx)
+			require.Error(t, err)
+			assert.True(t, tt.is(err), "got %v", err)
+			assert.False(t, v1.IsUnauthenticated(err), "got %v", err)
+		})
+	}
 }
 
 func TestClientCredentialsAuthRedactsSecretProviderError(t *testing.T) {
