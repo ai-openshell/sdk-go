@@ -208,6 +208,38 @@ func TestProfileCredentialFromProto(t *testing.T) {
 	assert.Equal(t, []string{"admin"}, cred.TokenGrant.AudienceOverrides[0].Scopes)
 }
 
+func TestProfileCredentialJWTBearerRefreshRoundTrip(t *testing.T) {
+	tests := []struct {
+		proto pb.JwtBearerScopePlacement
+		sdk   v1.JWTBearerScopePlacement
+	}{
+		{pb.JwtBearerScopePlacement_JWT_BEARER_SCOPE_PLACEMENT_UNSPECIFIED, v1.JWTBearerScopePlacement("")},
+		{pb.JwtBearerScopePlacement_JWT_BEARER_SCOPE_PLACEMENT_FORM, v1.JWTBearerScopePlacementForm},
+		{pb.JwtBearerScopePlacement_JWT_BEARER_SCOPE_PLACEMENT_JWT, v1.JWTBearerScopePlacementJWT},
+	}
+	for _, tt := range tests {
+		t.Run(tt.proto.String(), func(t *testing.T) {
+			original := &pb.ProviderProfileCredential{
+				Refresh: &pb.ProviderCredentialRefresh{
+					Strategy:       pb.ProviderCredentialRefreshStrategy_PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_JWT_BEARER,
+					Audience:       "auth.example.com",
+					ScopePlacement: tt.proto,
+				},
+			}
+
+			credential := ProfileCredentialFromProto(original)
+			assert.Equal(t, v1.RefreshStrategyOAuth2JWTBearer, credential.Refresh.Strategy)
+			assert.Equal(t, "auth.example.com", credential.Refresh.Audience)
+			assert.Equal(t, tt.sdk, credential.Refresh.ScopePlacement)
+
+			roundTripped := ProfileCredentialToProto(credential)
+			assert.Equal(t, original.Refresh.Strategy, roundTripped.Refresh.Strategy)
+			assert.Equal(t, original.Refresh.Audience, roundTripped.Refresh.Audience)
+			assert.Equal(t, original.Refresh.ScopePlacement, roundTripped.Refresh.ScopePlacement)
+		})
+	}
+}
+
 func TestProfileCredentialDurationRoundTripPreservesPresencePrecisionAndValidationSignal(t *testing.T) {
 	original := &pb.ProviderProfileCredential{
 		Refresh: &pb.ProviderCredentialRefresh{

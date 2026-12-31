@@ -18,6 +18,9 @@ type ProfileCredential = types.ProfileCredential
 // ProfileCategory classifies a provider profile.
 type ProfileCategory = types.ProfileCategory
 
+// JWTBearerScopePlacement describes where a JWT Bearer grant sends its scopes.
+type JWTBearerScopePlacement = types.JWTBearerScopePlacement
+
 // NetworkEndpoint describes a network endpoint provided by a profile.
 type NetworkEndpoint = types.NetworkEndpoint
 
@@ -51,6 +54,12 @@ const (
 	ProfileCategoryMessaging     = types.ProfileCategoryMessaging
 	ProfileCategoryData          = types.ProfileCategoryData
 	ProfileCategoryKnowledge     = types.ProfileCategoryKnowledge
+)
+
+// JWTBearerScopePlacement values.
+const (
+	JWTBearerScopePlacementForm = types.JWTBearerScopePlacementForm
+	JWTBearerScopePlacementJWT  = types.JWTBearerScopePlacementJWT
 )
 
 // ProfileInterface defines operations for managing provider profiles.

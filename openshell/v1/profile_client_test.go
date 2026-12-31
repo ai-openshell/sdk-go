@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/proto"
 )
 
 // --- Mock server for provider profiles ---
@@ -455,6 +456,35 @@ func TestProfileUpdate(t *testing.T) {
 	assert.True(t, result.Updated)
 	require.NotNil(t, result.Profile)
 	assert.Equal(t, uint64(2), result.Profile.ResourceVersion) // bumped by mock
+}
+
+// Editing an unrelated field must send the JWT Bearer refresh settings back
+// unchanged, or the gateway refuses the profile.
+func TestProfileUpdate_KeepsJWTBearerRefresh(t *testing.T) {
+	refresh := &pb.ProviderCredentialRefresh{
+		Strategy:       pb.ProviderCredentialRefreshStrategy_PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_JWT_BEARER,
+		TokenUrl:       "https://auth.example.com/token",
+		Scopes:         []string{"read"},
+		Audience:       "auth.example.com",
+		ScopePlacement: pb.JwtBearerScopePlacement_JWT_BEARER_SCOPE_PLACEMENT_JWT,
+	}
+	mock := newMockProfileServer()
+	seedProfile(mock, "p1", "Original", pb.ProviderProfileCategory_PROVIDER_PROFILE_CATEGORY_OTHER)
+	mock.profiles["p1"].Credentials[0].Refresh = refresh
+	client, cleanup := setupProfileTest(t, mock)
+	defer cleanup()
+
+	profile, err := client.Get(context.Background(), "default", "p1")
+	require.NoError(t, err)
+	profile.Description = "edited"
+	_, err = client.Update(context.Background(), "default", "p1", profile.ResourceVersion, ProfileImportItem{Profile: *profile})
+	require.NoError(t, err)
+
+	mock.mu.Lock()
+	defer mock.mu.Unlock()
+	assert.Equal(t, "edited", mock.profiles["p1"].GetDescription())
+	got := mock.profiles["p1"].GetCredentials()[0].GetRefresh()
+	assert.True(t, proto.Equal(refresh, got), "refresh changed\n got: %v\nwant: %v", got, refresh)
 }
 
 func TestProfileUpdate_NotFound(t *testing.T) {

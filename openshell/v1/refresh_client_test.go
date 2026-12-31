@@ -293,6 +293,24 @@ func TestRefreshConfigure_GitHubAppInstallation(t *testing.T) {
 		mock.statuses[refreshKey("github", "api-token")].GetStrategy())
 }
 
+func TestRefreshConfigure_OAuth2JWTBearer(t *testing.T) {
+	mock := newMockRefreshServer()
+	client, cleanup := setupRefreshTest(t, mock)
+	defer cleanup()
+
+	result, err := client.Configure(context.Background(), "default", &RefreshConfig{
+		Provider:      "docusign",
+		CredentialKey: "api-token",
+		Strategy:      RefreshStrategyOAuth2JWTBearer,
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, RefreshStrategyOAuth2JWTBearer, result.Strategy)
+	assert.Equal(t, pb.ProviderCredentialRefreshStrategy_PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_JWT_BEARER,
+		mock.statuses[refreshKey("docusign", "api-token")].GetStrategy())
+}
+
 func TestRefreshConfigure_MinimalConfig(t *testing.T) {
 	mock := newMockRefreshServer()
 	client, cleanup := setupRefreshTest(t, mock)
