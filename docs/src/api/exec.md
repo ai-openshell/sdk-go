@@ -185,6 +185,8 @@ The SDK's close and cancel methods are idempotent.
 Drain `Read` concurrently with waiting for `ExitCode`; bounded output buffers can
 otherwise prevent completion. After input closure, writes and resizes return
 `io.ErrClosedPipe`. Request EOF is not equivalent to a terminal Ctrl-D keystroke.
+After the RPC has ended, writes and resizes return its error, or `io.EOF` if it
+succeeded.
 
 ## ExecChunk
 

@@ -5,6 +5,7 @@ package v1
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -400,6 +401,39 @@ func TestTCPForward_CancelWithFullQueueIsNotEOF(t *testing.T) {
 	data, err := io.ReadAll(rwc)
 	assert.Less(t, len(data), 2*cap(queue))
 	assert.True(t, IsCancelled(err), "truncated read must report the cancellation, got: %v", err)
+}
+
+func TestTCPForward_WriteAfterRPCEnds(t *testing.T) {
+	// More frames than dataCh holds, so readLoop cannot reach the status
+	// without help.
+	response := bytes.Repeat([]byte("0123456789"), 20)
+	for name, rpcErr := range map[string]error{
+		"clean":  nil,
+		"failed": status.Error(codes.FailedPrecondition, "sandbox is not ready"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, cleanup := setupTCPTest(t, &completedReplyServer{response: response, frameSize: 1, err: rpcErr})
+			defer cleanup()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			rwc, err := client.Forward(ctx, "default", "my-sandbox", 8080)
+			require.NoError(t, err)
+			defer func() { _ = rwc.Close() }()
+
+			for err == nil {
+				_, err = rwc.Write([]byte("x"))
+			}
+			body, readErr := io.ReadAll(rwc)
+			require.Equal(t, response, body)
+			if rpcErr == nil {
+				require.Equal(t, io.EOF, err)
+				require.NoError(t, readErr)
+				return
+			}
+			require.True(t, IsConflict(err), "Write returned %v", err)
+			require.Equal(t, err, readErr)
+		})
+	}
 }
 
 func TestTCPForward_WithServiceID(t *testing.T) {
@@ -1611,7 +1645,9 @@ func TestTCPListen_ClientEOFCancellation(t *testing.T) {
 // the client to close its upload side.
 type completedReplyServer struct {
 	pb.UnimplementedOpenShellServer
-	response []byte
+	response  []byte
+	frameSize int   // 64 KiB if zero
+	err       error // status to end the RPC with
 }
 
 func (s *completedReplyServer) ForwardTcp(stream grpc.BidiStreamingServer[pb.TcpForwardFrame, pb.TcpForwardFrame]) error { //nolint:revive // proto-generated method name
@@ -1626,7 +1662,7 @@ func (s *completedReplyServer) ForwardTcp(stream grpc.BidiStreamingServer[pb.Tcp
 		return err
 	}
 	for remaining := s.response; len(remaining) > 0; {
-		n := min(len(remaining), 64*1024)
+		n := min(len(remaining), cmp.Or(s.frameSize, 64*1024))
 		if err := stream.Send(&pb.TcpForwardFrame{
 			Payload: &pb.TcpForwardFrame_Data{Data: remaining[:n]},
 		}); err != nil {
@@ -1634,7 +1670,7 @@ func (s *completedReplyServer) ForwardTcp(stream grpc.BidiStreamingServer[pb.Tcp
 		}
 		remaining = remaining[n:]
 	}
-	return nil
+	return s.err
 }
 
 func TestTCPListen_ServerCompletionTearsDown(t *testing.T) {
@@ -1703,6 +1739,33 @@ func TestTCPListen_EarlyReplyDuringUpload(t *testing.T) {
 	require.Equal(t, len(response), len(body))
 	assert.True(t, bytes.Equal(response, body))
 	require.NoError(t, <-uploadErr)
+}
+
+// A failed RPC must not cost the client the part of the reply that arrived.
+func TestTCPListen_FailedRPCDeliversQueuedReply(t *testing.T) {
+	response := bytes.Repeat([]byte("0123456789"), 20)
+	client, cleanup := setupTCPTest(t, &completedReplyServer{
+		response: response, frameSize: 1, err: status.Error(codes.Unavailable, "relay lost"),
+	})
+	defer cleanup()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	tunnel, err := client.Forward(ctx, "default", "my-sandbox", 8080)
+	require.NoError(t, err)
+
+	// A pipe has no buffer, so the reply stays queued until conn is read.
+	conn, local := net.Pipe()
+	defer func() { _ = conn.Close() }()
+	go (&tunnelListener{ctx: ctx}).bridge(local, tunnel)
+
+	// The bridge stops reading the upload once a write to the tunnel fails.
+	for err == nil {
+		require.NoError(t, conn.SetWriteDeadline(time.Now().Add(200*time.Millisecond)))
+		_, err = conn.Write([]byte("x"))
+	}
+	body, err := io.ReadAll(conn)
+	require.NoError(t, err)
+	require.Equal(t, response, body)
 }
 
 func TestTCPListen_HalfCloseIdleTimeoutOptions(t *testing.T) {
