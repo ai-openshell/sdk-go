@@ -5,7 +5,9 @@ package gateway
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 
 	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 	"github.com/ai-openshell/sdk-go/openshell/v1/internal/options"
@@ -160,16 +162,38 @@ func defaultTLS(cfg *Config) *types.TLSConfig {
 		return &types.TLSConfig{Insecure: true}
 
 	case AuthModeMTLS:
-		dir := filepath.Join(cfg.Dir, mtlsSubdir)
-		return &types.TLSConfig{
-			CAFile:   filepath.Join(dir, "ca.crt"),
-			CertFile: filepath.Join(dir, "tls.crt"),
-			KeyFile:  filepath.Join(dir, "tls.key"),
+		return savedBundle(cfg.Dir)
+
+	case AuthModeOIDC:
+		// The bundle is optional here. Like the CLI, use the CA alone unless
+		// the client certificate and key are both there too.
+		bundle := savedBundle(cfg.Dir)
+		if strings.HasPrefix(cfg.Endpoint, "http://") || !readable(bundle.CAFile) {
+			return nil
 		}
+		if !readable(bundle.CertFile) || !readable(bundle.KeyFile) {
+			return &types.TLSConfig{CAFile: bundle.CAFile}
+		}
+		return bundle
 
 	default:
 		return nil
 	}
+}
+
+// savedBundle returns the paths of the CLI's certificate files for a gateway.
+func savedBundle(gatewayDir string) *types.TLSConfig {
+	dir := filepath.Join(gatewayDir, mtlsSubdir)
+	return &types.TLSConfig{
+		CAFile:   filepath.Join(dir, "ca.crt"),
+		CertFile: filepath.Join(dir, "tls.crt"),
+		KeyFile:  filepath.Join(dir, "tls.key"),
+	}
+}
+
+func readable(path string) bool {
+	_, err := os.ReadFile(path)
+	return err == nil
 }
 
 // resolveAuthProvider maps a Config's AuthMode to an SDK AuthProvider.

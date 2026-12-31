@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 
 	"github.com/ai-openshell/sdk-go/openshell/v1/internal/oidctoken"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
@@ -148,8 +151,12 @@ func TestNewClient_MissingOIDCToken(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestNewClient_MTLS(t *testing.T) {
-	// httptest supplies a self-signed certificate for 127.0.0.1.
+// startTLSGateway serves Health over TLS with a self-signed certificate for
+// 127.0.0.1. It returns the address and a bundle for the mtls directory that
+// uses this certificate as both the CA and the client certificate.
+func startTLSGateway(t *testing.T, clientAuth tls.ClientAuthType, health func(context.Context) (*pb.HealthResponse, error)) (string, map[string]string) {
+	t.Helper()
+	// httptest supplies the certificate.
 	ts := httptest.NewTLSServer(nil)
 	cert := ts.TLS.Certificates[0]
 	ts.Close()
@@ -159,28 +166,38 @@ func TestNewClient_MTLS(t *testing.T) {
 	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{
 		MinVersion:   tls.VersionTLS12,
 		Certificates: []tls.Certificate{cert},
-		ClientAuth:   tls.RequireAnyClientCert,
+		ClientAuth:   clientAuth,
 	})))
-	pb.RegisterOpenShellServer(server, &parityServer{health: func(context.Context) (*pb.HealthResponse, error) {
-		return &pb.HealthResponse{}, nil
-	}})
+	pb.RegisterOpenShellServer(server, &parityServer{health: health})
 	go func() { _ = server.Serve(lis) }()
-	defer server.Stop()
-
-	root := setupGateway(t, "mtls-gw", fmt.Sprintf(`{"gateway_endpoint":"https://%s","auth_mode":"mtls"}`, lis.Addr()))
-	dir := filepath.Join(root, "openshell", "gateways", "mtls-gw", "mtls")
-
-	_, err = NewClient("mtls-gw")
-	require.ErrorIs(t, err, os.ErrNotExist)
-	assert.Contains(t, err.Error(), filepath.Join(dir, "ca.crt"))
+	t.Cleanup(server.Stop)
 
 	key, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey)
 	require.NoError(t, err)
 	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}))
+	return lis.Addr().String(), map[string]string{
+		"ca.crt":  certPEM,
+		"tls.crt": certPEM,
+		"tls.key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})),
+	}
+}
+
+func TestNewClient_MTLS(t *testing.T) {
+	addr, files := startTLSGateway(t, tls.RequireAnyClientCert, func(context.Context) (*pb.HealthResponse, error) {
+		return &pb.HealthResponse{}, nil
+	})
+
+	root := setupGateway(t, "mtls-gw", fmt.Sprintf(`{"gateway_endpoint":"https://%s","auth_mode":"mtls"}`, addr))
+	dir := filepath.Join(root, "openshell", "gateways", "mtls-gw", "mtls")
+
+	_, err := NewClient("mtls-gw")
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.Contains(t, err.Error(), filepath.Join(dir, "ca.crt"))
+
 	require.NoError(t, os.Mkdir(dir, 0o700))
-	writeFile(t, dir, "ca.crt", certPEM)
-	writeFile(t, dir, "tls.crt", certPEM)
-	writeFile(t, dir, "tls.key", string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})))
+	for name, content := range files {
+		writeFile(t, dir, name, content)
+	}
 
 	bundle := defaultTLS(&Config{AuthMode: AuthModeMTLS, Dir: filepath.Dir(dir)})
 	for name, opts := range map[string][]ClientOption{
@@ -195,6 +212,64 @@ func TestNewClient_MTLS(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestNewClient_OIDCSavedCertificates(t *testing.T) {
+	var clientCerts atomic.Int32
+	addr, files := startTLSGateway(t, tls.RequestClientCert, func(ctx context.Context) (*pb.HealthResponse, error) {
+		p, _ := peer.FromContext(ctx)
+		clientCerts.Store(int32(len(p.AuthInfo.(credentials.TLSInfo).State.PeerCertificates)))
+		md, _ := metadata.FromIncomingContext(ctx)
+		assert.Equal(t, []string{"Bearer test-oidc-token"}, md.Get("authorization"))
+		return &pb.HealthResponse{}, nil
+	})
+
+	for _, tt := range []struct {
+		name            string
+		saved           []string
+		opts            []ClientOption
+		wantErr         string
+		wantClientCerts int32
+	}{
+		{name: "CA only", saved: []string{"ca.crt"}},
+		{name: "full bundle", saved: []string{"ca.crt", "tls.crt", "tls.key"}, wantClientCerts: 1},
+		{name: "client certificate without key", saved: []string{"ca.crt", "tls.crt"}},
+		{name: "client certificate without CA", saved: []string{"tls.crt", "tls.key"}, wantErr: "failed to verify certificate"},
+		{name: "nothing saved", wantErr: "failed to verify certificate"},
+		{name: "WithTLS", saved: []string{"ca.crt"}, opts: []ClientOption{WithTLS(&types.TLSConfig{})}, wantErr: "failed to verify certificate"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			clientCerts.Store(0)
+			root := setupGatewayWithTokens(t, "oidc-gw",
+				fmt.Sprintf(`{"gateway_endpoint":"https://%s","auth_mode":"oidc"}`, addr),
+				map[string]string{oidctoken.FileName: oidcBundleJSON("test-oidc-token", "")},
+			)
+			dir := filepath.Join(root, "openshell", "gateways", "oidc-gw", "mtls")
+			require.NoError(t, os.Mkdir(dir, 0o700))
+			for _, name := range tt.saved {
+				writeFile(t, dir, name, files[name])
+			}
+
+			client, err := NewClient("oidc-gw", tt.opts...)
+			require.NoError(t, err)
+			defer func() { _ = client.Close() }()
+			_, err = client.Health().Check(context.Background())
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantClientCerts, clientCerts.Load())
+		})
+	}
+}
+
+func TestDefaultTLS_OIDCPlaintextEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, mtlsSubdir), 0o700))
+	writeFile(t, filepath.Join(dir, mtlsSubdir), "ca.crt", "unused")
+
+	assert.Nil(t, defaultTLS(&Config{AuthMode: AuthModeOIDC, Endpoint: "http://127.0.0.1:8080", Dir: dir}))
 }
 
 func TestNewClient_WithAuthOverride(t *testing.T) {

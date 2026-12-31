@@ -129,6 +129,8 @@ type Info struct {
 
 With `AuthModeCloudflareJWT`, the SDK rereads the edge token file on each request, so a token refreshed by `openshell gateway login` takes effect without a restart. Keep the token file readable.
 
+With `AuthModeOIDC`, the files in `mtls/` are optional. If `ca.crt` is readable, the SDK trusts only that CA instead of the system roots, as the CLI does. If `tls.crt` and `tls.key` are readable too, it also presents the client certificate. `WithTLS` overrides both.
+
 With `AuthModeOIDC`, the SDK renews the token in `oidc_token.json` with its refresh token when the token is within 30 seconds of expiry, as the CLI does, and rewrites the file in the CLI's format (owner-only on Unix), so the CLI and other SDKs pick up a rotated refresh token. For tokens valid for less than a minute, renewal starts at half the token's lifetime once the client has renewed one. Renewal needs `oidc_issuer` and `oidc_client_id` in `metadata.json` and a token issued for them; tokens without a refresh token or an expiry are not renewed. The SDK sends `oidc_scopes` with `openid` first, or no scope when `oidc_scopes` is not set.
 
 RPCs that find the token due while it has not expired wait for the renewal until 2 seconds after it started, then send the current token and let the renewal finish in the background. An RPC with a deadline waits at most half the time it has left and then sends the token the client already holds; if the client holds none yet, the RPC fails with DeadlineExceeded when its deadline ends first. If renewal fails transiently while the token is still usable, the source returns that token to the client and waits at least 5 seconds before trying again. Returning a usable token resets the client's backoff.

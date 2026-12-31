@@ -66,7 +66,10 @@
 // renewal fails with DeadlineExceeded or Canceled instead.
 //
 // For mtls gateways, [NewClient] loads ca.crt, tls.crt and tls.key from the
-// mtls subdirectory, unless [WithTLS] is set.
+// mtls subdirectory, unless [WithTLS] is set. For oidc gateways these files
+// are optional: with a readable ca.crt, NewClient trusts only that CA instead
+// of the system roots, and it presents the client certificate when tls.crt and
+// tls.key are readable too.
 //
 // # Error Handling
 //
