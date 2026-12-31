@@ -231,6 +231,8 @@ func TestWatchLogs_DefaultsToFollowingLogs(t *testing.T) {
 
 func TestWatchLogs_ReconnectResumesFromHighestCursor(t *testing.T) {
 	mock := watchLogsMock()
+	firstRequest := make(chan struct{})
+	sourcesChanged := make(chan struct{})
 	mock.watchFunc = func(attempt int, _ *pb.WatchSandboxRequest, stream grpc.ServerStreamingServer[pb.SandboxStreamEvent]) error {
 		switch attempt {
 		case 0:
@@ -240,6 +242,12 @@ func TestWatchLogs_ReconnectResumesFromHighestCursor(t *testing.T) {
 			if err := stream.Send(platformEvent("0000000003", "Pulled")); err != nil {
 				return err
 			}
+			close(firstRequest)
+			select {
+			case <-sourcesChanged:
+			case <-stream.Context().Done():
+				return stream.Context().Err()
+			}
 			return status.Error(codes.Unavailable, "connection reset")
 		default:
 			return stream.Send(logEvent("0000000004", "after resume"))
@@ -248,16 +256,26 @@ func TestWatchLogs_ReconnectResumesFromHighestCursor(t *testing.T) {
 	client, cleanup := setupSandboxTest(t, mock)
 	defer cleanup()
 
+	sources := []string{"sandbox", "gateway"}
 	w, err := client.WatchLogs(context.Background(), "default", "sb-1", WatchLogsOptions{
 		FollowLogs:   true,
 		FollowEvents: true,
-		LogSources:   []string{"sandbox", "gateway"},
+		LogSources:   sources,
 		LogMinLevel:  "INFO",
 		LogTailLines: 10,
 		EventTail:    3,
 	})
 	require.NoError(t, err)
 	defer w.Stop()
+
+	// Mutate the caller's slice after the first request and before the retry.
+	select {
+	case <-firstRequest:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for the first WatchLogs request")
+	}
+	sources[0] = "other"
+	close(sourcesChanged)
 
 	events := drainWatchLogs(t, w)
 	require.Len(t, events, 3, "reconnect must not drop or duplicate events")
@@ -272,6 +290,7 @@ func TestWatchLogs_ReconnectResumesFromHighestCursor(t *testing.T) {
 	requests := mock.watchRequests
 	mock.mu.Unlock()
 	require.Len(t, requests, 2)
+	assert.Equal(t, []string{"sandbox", "gateway"}, requests[0].GetLogSources())
 	assert.Empty(t, requests[0].GetResumeAfterCursor())
 	assert.Equal(t, "0000000003", requests[1].GetResumeAfterCursor())
 
