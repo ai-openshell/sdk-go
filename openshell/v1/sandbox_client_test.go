@@ -1638,6 +1638,61 @@ func TestSandboxWatch_DeletedEvent(t *testing.T) {
 	assert.Equal(t, SandboxDeleting, ev2.Object.Status.Phase)
 }
 
+// The gateway re-reads the record on every change, so a watcher can miss the
+// Deleting phase and only learn from NotFound that the sandbox is gone.
+func TestSandboxWatch_NotFoundAfterDeletion(t *testing.T) {
+	const (
+		ready    = pb.SandboxPhase_SANDBOX_PHASE_READY
+		deleting = pb.SandboxPhase_SANDBOX_PHASE_DELETING
+	)
+	tests := []struct {
+		name      string
+		phases    []pb.SandboxPhase
+		want      []EventType
+		wantPhase SandboxPhase
+	}{
+		{"deleting seen", []pb.SandboxPhase{ready, deleting}, []EventType{EventAdded, EventDeleted}, SandboxDeleting},
+		{"deleting missed", []pb.SandboxPhase{ready}, []EventType{EventAdded, EventDeleted}, SandboxReady},
+		{"deleting at start", []pb.SandboxPhase{deleting}, []EventType{EventAdded, EventDeleted}, SandboxDeleting},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := newMockSandboxServer()
+			for _, phase := range tt.phases {
+				sb := &pb.Sandbox{
+					Metadata: &dm.ObjectMeta{Id: "id-1", Name: "sb-1"},
+					Status:   &pb.SandboxStatus{Phase: phase},
+				}
+				mock.sandboxes["sb-1"] = sb
+				mock.watchEvents = append(mock.watchEvents, &pb.SandboxStreamEvent{
+					Payload: &pb.SandboxStreamEvent_Sandbox{Sandbox: sb},
+				})
+			}
+			mock.watchPostEventsErr = status.Error(codes.NotFound, "sandbox not found")
+			client, cleanup := setupSandboxTest(t, mock)
+			defer cleanup()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			w, err := client.Watch(ctx, "default", "sb-1")
+			require.NoError(t, err)
+			defer w.Stop()
+
+			var got []EventType
+			var last Event[*Sandbox]
+			for ev := range w.ResultChan() {
+				got = append(got, ev.Type)
+				last = ev
+			}
+			require.NoError(t, ctx.Err())
+			require.Equal(t, tt.want, got, "last error: %v", last.Err)
+			require.NotNil(t, last.Object)
+			assert.Equal(t, "sb-1", last.Object.Name)
+			assert.Equal(t, tt.wantPhase, last.Object.Status.Phase)
+		})
+	}
+}
+
 // --- T027: GetLogs tests ---
 
 func TestSandboxGetLogs(t *testing.T) {

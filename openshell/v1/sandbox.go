@@ -140,7 +140,9 @@ type SandboxInterface interface {
 	WaitStopped(ctx context.Context, workspace, name string, opts ...WaitOptions) (*Sandbox, error)
 	// Watch streams status changes for one sandbox. The first event is
 	// EventAdded, later ones EventModified, and EventDeleted once the sandbox
-	// is deleting.
+	// is deleting or gone. If it is gone before the watch sees it deleting,
+	// EventDeleted carries the last state seen, so its phase may not be
+	// SandboxDeleting.
 	//
 	// The channel closes when the server ends the stream, when StopOnTerminal
 	// sees a terminal phase, when ctx is cancelled or its deadline passes, or
