@@ -235,10 +235,74 @@ func TestDeviceLogin_GatewayScopes(t *testing.T) {
 	}
 }
 
-// capturedScope records the scope parameter seen by a mock provider.
+// TestDeviceLogin_Audience verifies that DeviceLogin sends the gateway's
+// oidc_audience, or the one from WithAudience, in the device authorization
+// request.
+func TestDeviceLogin_Audience(t *testing.T) {
+	tests := []struct {
+		name            string
+		gatewayAudience string
+		opts            []LoginOption
+		want            []string
+	}{
+		{
+			name:            "gateway audience is used when the caller sets none",
+			gatewayAudience: "gateway-api",
+			want:            []string{"gateway-api"},
+		},
+		{
+			name:            "explicit audience wins over the gateway audience",
+			gatewayAudience: "gateway-api",
+			opts:            []LoginOption{WithAudience("caller-api")},
+			want:            []string{"caller-api"},
+		},
+		{
+			name:            "explicit empty audience sends none",
+			gatewayAudience: "gateway-api",
+			opts:            []LoginOption{WithAudience("")},
+		},
+		{
+			name: "no audience is sent when none is configured",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			oidcclient.ResetDiscoveryCache()
+
+			scope := &capturedScope{}
+			srv := setupScopeCapturingDeviceProvider(t, scope)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+
+			opts := append([]LoginOption{
+				WithGateway("device-gw"),
+				WithDisplayFunc(func(_, _ string) {}),
+				withGatewayResolver(func(string) (*gateway.Config, error) {
+					return &gateway.Config{
+						Name:         "device-gw",
+						OIDCIssuer:   srv.URL,
+						OIDCClientID: "gw-device-client",
+						OIDCAudience: tt.gatewayAudience,
+					}, nil
+				}),
+			}, tt.opts...)
+
+			_, err := DeviceLogin(ctx, opts...)
+			require.NoError(t, err)
+			require.True(t, scope.seen.Load(), "the authorization request was never made")
+			assert.Equal(t, tt.want, scope.audience)
+		})
+	}
+}
+
+// capturedScope records the scope and audience parameters seen by a mock
+// provider.
 type capturedScope struct {
-	value string
-	seen  atomic.Bool
+	value    string
+	audience []string
+	seen     atomic.Bool
 }
 
 func (c *capturedScope) get(t *testing.T) string {
@@ -248,7 +312,7 @@ func (c *capturedScope) get(t *testing.T) string {
 }
 
 // setupScopeCapturingDeviceProvider serves a device-flow provider that records
-// the scope parameter sent to the device authorization endpoint.
+// the scope and audience parameters sent to the device authorization endpoint.
 func setupScopeCapturingDeviceProvider(t *testing.T, scope *capturedScope) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -265,6 +329,7 @@ func setupScopeCapturingDeviceProvider(t *testing.T, scope *capturedScope) *http
 	mux.HandleFunc("/device", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		scope.value = r.Form.Get("scope")
+		scope.audience = r.Form["audience"]
 		scope.seen.Store(true)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"device_code":      "test-device-code",

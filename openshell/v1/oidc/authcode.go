@@ -56,7 +56,8 @@ func generateState() (string, error) {
 // buildAuthURL constructs the authorization endpoint URL with query
 // parameters for the authorization code flow. If challenge is empty,
 // PKCE parameters are omitted (for providers that do not support it).
-func buildAuthURL(authEndpoint, clientID, redirectURI, state, challenge string, scopes []string) string {
+// If audience is empty, the audience parameter is omitted.
+func buildAuthURL(authEndpoint, clientID, redirectURI, state, challenge string, scopes []string, audience string) string {
 	u, err := url.Parse(authEndpoint)
 	if err != nil || u.Scheme == "" {
 		u = &url.URL{Path: authEndpoint}
@@ -67,6 +68,9 @@ func buildAuthURL(authEndpoint, clientID, redirectURI, state, challenge string, 
 	q.Set("redirect_uri", redirectURI)
 	q.Set("state", state)
 	q.Set("scope", strings.Join(scopes, " "))
+	if audience != "" {
+		q.Set("audience", audience)
+	}
 
 	if challenge != "" {
 		q.Set("code_challenge", challenge)

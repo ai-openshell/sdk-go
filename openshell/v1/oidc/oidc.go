@@ -139,9 +139,10 @@ func Login(ctx context.Context, gatewayName string, opts ...LoginOption) (*oauth
 	return tok, nil
 }
 
-// resolveOIDCConfig resolves the OIDC issuer, client ID, and scopes either
-// from the gateway metadata or from explicit options. Returns the token
-// directory path (empty if in-memory or no directory available).
+// resolveOIDCConfig resolves the OIDC issuer, client ID, audience, and
+// scopes either from the gateway metadata or from explicit options.
+// Returns the token directory path (empty if in-memory or no directory
+// available).
 func resolveOIDCConfig(cfg *loginConfig, gatewayName string) (string, error) {
 	tokenDir := cfg.tokenDir
 
@@ -160,6 +161,9 @@ func resolveOIDCConfig(cfg *loginConfig, gatewayName string) (string, error) {
 		}
 		cfg.issuer = gwCfg.OIDCIssuer
 		cfg.clientID = gwCfg.OIDCClientID
+		if !cfg.audienceSet {
+			cfg.audience = gwCfg.OIDCAudience
+		}
 		cfg.applyGatewayScopes(gwCfg)
 		if tokenDir == "" {
 			tokenDir = gwCfg.Dir
@@ -183,7 +187,7 @@ func supportsS256(provider *oidcclient.ProviderConfig) bool {
 // it to the user, and reads the pasted authorization code.
 func loginKeyboard(ctx context.Context, cfg *loginConfig, provider *oidcclient.ProviderConfig, state, challenge string) (string, error) {
 	redirectURI := "urn:ietf:wg:oauth:2.0:oob"
-	authURL := buildAuthURL(provider.AuthorizationEndpoint, cfg.clientID, redirectURI, state, challenge, cfg.scopes)
+	authURL := buildAuthURL(provider.AuthorizationEndpoint, cfg.clientID, redirectURI, state, challenge, cfg.scopes, cfg.audience)
 
 	input := cfg.input
 	if input == nil {
@@ -230,7 +234,7 @@ func loginBrowser(ctx context.Context, cfg *loginConfig, provider *oidcclient.Pr
 	}()
 
 	redirectURI := fmt.Sprintf("http://%s:%d/callback", loopbackHost, port)
-	authURL := buildAuthURL(provider.AuthorizationEndpoint, cfg.clientID, redirectURI, state, challenge, cfg.scopes)
+	authURL := buildAuthURL(provider.AuthorizationEndpoint, cfg.clientID, redirectURI, state, challenge, cfg.scopes, cfg.audience)
 
 	// Try to open the browser.
 	open := openBrowser

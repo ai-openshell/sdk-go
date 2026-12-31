@@ -367,6 +367,83 @@ func TestLogin_GatewayScopes(t *testing.T) {
 	}
 }
 
+// TestLogin_Audience verifies that Login sends the gateway's oidc_audience,
+// or the one from WithAudience, in both the browser and the keyboard
+// authorization URL.
+func TestLogin_Audience(t *testing.T) {
+	tests := []struct {
+		name            string
+		gatewayAudience string
+		opts            []LoginOption
+		want            []string
+	}{
+		{
+			name:            "gateway audience is used when the caller sets none",
+			gatewayAudience: "gateway-api",
+			want:            []string{"gateway-api"},
+		},
+		{
+			name:            "explicit audience wins over the gateway audience",
+			gatewayAudience: "gateway-api",
+			opts:            []LoginOption{WithAudience("caller-api")},
+			want:            []string{"caller-api"},
+		},
+		{
+			name:            "explicit empty audience sends none",
+			gatewayAudience: "gateway-api",
+			opts:            []LoginOption{WithAudience("")},
+		},
+		{
+			name: "no audience is sent when none is configured",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			oidcclient.ResetDiscoveryCache()
+
+			provider := setupMockProvider(t)
+
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			port := ln.Addr().(*net.TCPAddr).Port
+			require.NoError(t, ln.Close())
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			// The opener fails, so Login shows the keyboard URL as well.
+			var browserURL string
+			var prompt strings.Builder
+			opts := append([]LoginOption{
+				WithInMemory(),
+				WithCallbackPort(port),
+				withBrowserOpener(func(raw string) error {
+					browserURL = raw
+					return errors.New("no browser")
+				}),
+				withInput(strings.NewReader("keyboard-auth-code\n")),
+				withOutput(&prompt),
+				withGatewayResolver(func(string) (*gateway.Config, error) {
+					return &gateway.Config{
+						Name:         "login-gw",
+						Dir:          t.TempDir(),
+						OIDCIssuer:   provider.URL,
+						OIDCClientID: "gw-login-client",
+						OIDCAudience: tt.gatewayAudience,
+					}, nil
+				}),
+			}, tt.opts...)
+
+			_, err = Login(ctx, "login-gw", opts...)
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.want, extractAuthURL(t, browserURL).Query()["audience"], "browser URL")
+			assert.Equal(t, tt.want, extractAuthURL(t, prompt.String()).Query()["audience"], "keyboard URL")
+		})
+	}
+}
+
 // extractAuthURL pulls the authorization URL out of the keyboard-flow prompt.
 func extractAuthURL(t *testing.T, prompt string) *url.URL {
 	t.Helper()
