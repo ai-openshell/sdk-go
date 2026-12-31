@@ -75,7 +75,25 @@ type ProfileCredentialRefresh struct {
 	MaxLifetime       *ProfileDuration
 	Material          []ProfileCredentialRefreshMaterial
 	AdditionalOutputs []ProfileCredentialRefreshOutput
+	// Audience is the aud claim of the signed assertion. The gateway requires
+	// it for RefreshStrategyOAuth2JWTBearer and refuses it for other strategies.
+	Audience string
+	// ScopePlacement selects where RefreshStrategyOAuth2JWTBearer sends Scopes.
+	// Empty means the token request form. The gateway refuses it for other
+	// strategies.
+	ScopePlacement JWTBearerScopePlacement
 }
+
+// JWTBearerScopePlacement describes where a JWT Bearer grant sends its scopes.
+type JWTBearerScopePlacement string
+
+// JWTBearerScopePlacement values.
+const (
+	// JWTBearerScopePlacementForm sends scopes in the token request form.
+	JWTBearerScopePlacementForm JWTBearerScopePlacement = "Form"
+	// JWTBearerScopePlacementJWT sends scopes in the signed assertion.
+	JWTBearerScopePlacementJWT JWTBearerScopePlacement = "JWT"
+)
 
 // ProfileCredentialRefreshMaterial declares one input required by a refresh strategy.
 type ProfileCredentialRefreshMaterial struct {

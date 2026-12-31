@@ -388,6 +388,22 @@ func TestConverterCoversAllProtoFields_ProviderProfileCredential(t *testing.T) {
 	assertAllFieldsCovered(t, (&pb.ProviderProfileCredential{}).ProtoReflect().Descriptor(), handled, skipped)
 }
 
+func TestConverterCoversAllProtoFields_ProviderCredentialRefresh(t *testing.T) {
+	handled := fieldSet{
+		"strategy":           true,
+		"token_url":          true,
+		"scopes":             true,
+		"refresh_before":     true,
+		"max_lifetime":       true,
+		"material":           true,
+		"additional_outputs": true,
+		"audience":           true,
+		"scope_placement":    true,
+	}
+
+	assertAllFieldsCovered(t, (&pb.ProviderCredentialRefresh{}).ProtoReflect().Descriptor(), handled, nil)
+}
+
 func TestConverterCoversAllProtoFields_ProviderCredentialTokenGrant(t *testing.T) {
 	handled := fieldSet{
 		"token_endpoint":        true,

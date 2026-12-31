@@ -80,6 +80,30 @@ func CredentialTokenGrantTypeToProto(t types.CredentialTokenGrantType) pb.Provid
 	}
 }
 
+// JWTBearerScopePlacementFromProto converts a proto scope placement to an SDK scope placement.
+func JWTBearerScopePlacementFromProto(p pb.JwtBearerScopePlacement) types.JWTBearerScopePlacement {
+	switch p {
+	case pb.JwtBearerScopePlacement_JWT_BEARER_SCOPE_PLACEMENT_FORM:
+		return types.JWTBearerScopePlacementForm
+	case pb.JwtBearerScopePlacement_JWT_BEARER_SCOPE_PLACEMENT_JWT:
+		return types.JWTBearerScopePlacementJWT
+	default:
+		return types.JWTBearerScopePlacement("")
+	}
+}
+
+// JWTBearerScopePlacementToProto converts an SDK scope placement to a proto scope placement.
+func JWTBearerScopePlacementToProto(p types.JWTBearerScopePlacement) pb.JwtBearerScopePlacement {
+	switch p {
+	case types.JWTBearerScopePlacementForm:
+		return pb.JwtBearerScopePlacement_JWT_BEARER_SCOPE_PLACEMENT_FORM
+	case types.JWTBearerScopePlacementJWT:
+		return pb.JwtBearerScopePlacement_JWT_BEARER_SCOPE_PLACEMENT_JWT
+	default:
+		return pb.JwtBearerScopePlacement_JWT_BEARER_SCOPE_PLACEMENT_UNSPECIFIED
+	}
+}
+
 // --- NetworkEndpoint ---
 
 // NetworkEndpointFromProto converts a proto NetworkEndpoint to an SDK
@@ -190,7 +214,8 @@ func profileCredentialRefreshFromProto(r *pb.ProviderCredentialRefresh) *types.P
 	result := &types.ProfileCredentialRefresh{
 		Strategy: RefreshStrategyFromProto(r.GetStrategy()), TokenURL: r.GetTokenUrl(),
 		Scopes: CopyStringSlice(r.GetScopes()), RefreshBefore: profileDurationFromProto(r.RefreshBefore),
-		MaxLifetime: profileDurationFromProto(r.MaxLifetime),
+		MaxLifetime: profileDurationFromProto(r.MaxLifetime), Audience: r.GetAudience(),
+		ScopePlacement: JWTBearerScopePlacementFromProto(r.GetScopePlacement()),
 	}
 	for _, material := range r.GetMaterial() {
 		result.Material = append(result.Material, types.ProfileCredentialRefreshMaterial{Name: material.GetName(), Description: material.GetDescription(), Required: material.GetRequired(), Secret: material.GetSecret()})
@@ -208,7 +233,8 @@ func profileCredentialRefreshToProto(r *types.ProfileCredentialRefresh) *pb.Prov
 	result := &pb.ProviderCredentialRefresh{
 		Strategy: RefreshStrategyToProto(r.Strategy), TokenUrl: r.TokenURL,
 		Scopes: CopyStringSlice(r.Scopes), RefreshBefore: profileDurationToProto(r.RefreshBefore),
-		MaxLifetime: profileDurationToProto(r.MaxLifetime),
+		MaxLifetime: profileDurationToProto(r.MaxLifetime), Audience: r.Audience,
+		ScopePlacement: JWTBearerScopePlacementToProto(r.ScopePlacement),
 	}
 	for _, material := range r.Material {
 		result.Material = append(result.Material, &pb.ProviderCredentialRefreshMaterial{Name: material.Name, Description: material.Description, Required: material.Required, Secret: material.Secret})

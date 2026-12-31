@@ -27,6 +27,8 @@ func RefreshStrategyFromProto(s pb.ProviderCredentialRefreshStrategy) types.Refr
 		return types.RefreshStrategyAWSStsAssumeRole
 	case pb.ProviderCredentialRefreshStrategy_PROVIDER_CREDENTIAL_REFRESH_STRATEGY_GITHUB_APP_INSTALLATION:
 		return types.RefreshStrategyGitHubAppInstallation
+	case pb.ProviderCredentialRefreshStrategy_PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_JWT_BEARER:
+		return types.RefreshStrategyOAuth2JWTBearer
 	default:
 		return types.RefreshStrategy("")
 	}
@@ -67,6 +69,8 @@ func RefreshStrategyToProto(s types.RefreshStrategy) pb.ProviderCredentialRefres
 		return pb.ProviderCredentialRefreshStrategy_PROVIDER_CREDENTIAL_REFRESH_STRATEGY_AWS_STS_ASSUME_ROLE
 	case types.RefreshStrategyGitHubAppInstallation:
 		return pb.ProviderCredentialRefreshStrategy_PROVIDER_CREDENTIAL_REFRESH_STRATEGY_GITHUB_APP_INSTALLATION
+	case types.RefreshStrategyOAuth2JWTBearer:
+		return pb.ProviderCredentialRefreshStrategy_PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_JWT_BEARER
 	default:
 		return pb.ProviderCredentialRefreshStrategy_PROVIDER_CREDENTIAL_REFRESH_STRATEGY_UNSPECIFIED
 	}

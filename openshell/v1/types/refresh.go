@@ -17,6 +17,7 @@ const (
 	RefreshStrategyGoogleServiceAccountJWT RefreshStrategy = "GoogleServiceAccountJWT"
 	RefreshStrategyAWSStsAssumeRole        RefreshStrategy = "AWSStsAssumeRole"
 	RefreshStrategyGitHubAppInstallation   RefreshStrategy = "GitHubAppInstallation"
+	RefreshStrategyOAuth2JWTBearer         RefreshStrategy = "OAuth2JWTBearer"
 )
 
 // RefreshRecoveryAction describes the action required after a refresh failure.

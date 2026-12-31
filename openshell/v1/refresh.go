@@ -26,6 +26,7 @@ const (
 	RefreshStrategyOAuth2ClientCredentials = types.RefreshStrategyOAuth2ClientCredentials
 	RefreshStrategyGoogleServiceAccountJWT = types.RefreshStrategyGoogleServiceAccountJWT
 	RefreshStrategyGitHubAppInstallation   = types.RefreshStrategyGitHubAppInstallation
+	RefreshStrategyOAuth2JWTBearer         = types.RefreshStrategyOAuth2JWTBearer
 )
 
 // RefreshRecoveryAction describes the action required after a credential failure.
