@@ -3169,14 +3169,18 @@ func (x *SandboxWorkloadConfig) GetResources() *SandboxResources {
 
 type SandboxResources struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Portable CPU quantity, for example "500m" or "2".
+	// Portable CPU limit, for example "500m" or "2".
 	Cpu string `protobuf:"bytes,1,opt,name=cpu,proto3" json:"cpu,omitempty"`
-	// Portable memory quantity, for example "512Mi" or "2Gi".
+	// Portable memory limit, for example "512Mi" or "2Gi".
 	Memory string `protobuf:"bytes,2,opt,name=memory,proto3" json:"memory,omitempty"`
 	// GPU requirements for the sandbox workload. Presence indicates a GPU
 	// request. When count is omitted, the request uses the selected driver's
 	// default GPU assignment behavior.
-	Gpu           *GpuResourceRequirements `protobuf:"bytes,3,opt,name=gpu,proto3" json:"gpu,omitempty"`
+	Gpu *GpuResourceRequirements `protobuf:"bytes,3,opt,name=gpu,proto3" json:"gpu,omitempty"`
+	// CPU reserved for scheduling, at most `cpu`. Empty reserves `cpu`.
+	CpuRequest string `protobuf:"bytes,4,opt,name=cpu_request,json=cpuRequest,proto3" json:"cpu_request,omitempty"`
+	// Memory reserved for scheduling, at most `memory`. Empty reserves `memory`.
+	MemoryRequest string `protobuf:"bytes,5,opt,name=memory_request,json=memoryRequest,proto3" json:"memory_request,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3230,6 +3234,20 @@ func (x *SandboxResources) GetGpu() *GpuResourceRequirements {
 		return x.Gpu
 	}
 	return nil
+}
+
+func (x *SandboxResources) GetCpuRequest() string {
+	if x != nil {
+		return x.CpuRequest
+	}
+	return ""
+}
+
+func (x *SandboxResources) GetMemoryRequest() string {
+	if x != nil {
+		return x.MemoryRequest
+	}
+	return ""
 }
 
 type SandboxServiceLevel struct {
@@ -22453,11 +22471,14 @@ const file_openshell_proto_rawDesc = "" +
 	"\tresources\x18\x03 \x01(\v2\x1e.openshell.v1.SandboxResourcesR\tresources\x1a>\n" +
 	"\x10EnvironmentEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"u\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xbd\x01\n" +
 	"\x10SandboxResources\x12\x10\n" +
 	"\x03cpu\x18\x01 \x01(\tR\x03cpu\x12\x16\n" +
 	"\x06memory\x18\x02 \x01(\tR\x06memory\x127\n" +
-	"\x03gpu\x18\x03 \x01(\v2%.openshell.v1.GpuResourceRequirementsR\x03gpu\"M\n" +
+	"\x03gpu\x18\x03 \x01(\v2%.openshell.v1.GpuResourceRequirementsR\x03gpu\x12\x1f\n" +
+	"\vcpu_request\x18\x04 \x01(\tR\n" +
+	"cpuRequest\x12%\n" +
+	"\x0ememory_request\x18\x05 \x01(\tR\rmemoryRequest\"M\n" +
 	"\x13SandboxServiceLevel\x126\n" +
 	"\astartup\x18\x01 \x01(\v2\x1c.openshell.v1.SandboxStartupR\astartup\"k\n" +
 	"\x0eSandboxStartup\x12<\n" +
