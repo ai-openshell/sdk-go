@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -154,6 +155,60 @@ func TestProvider_Update(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "gpt-4", updated.Spec.Config["model"])
 	assert.Equal(t, uint64(2), updated.ResourceVersion)
+}
+
+func TestProvider_Update_RejectsStaleResourceVersion(t *testing.T) {
+	pc := newTestProviderClient()
+	ctx := context.Background()
+
+	created, err := pc.Create(ctx, "default", &types.Provider{Name: "openai", Type: "openai"})
+	require.NoError(t, err)
+	updated, err := pc.Update(ctx, "default", created)
+	require.NoError(t, err)
+
+	_, err = pc.Update(ctx, "default", created)
+	assert.True(t, types.IsConflict(err), "got %v", err)
+
+	got, err := pc.Get(ctx, "default", "openai")
+	require.NoError(t, err)
+	assert.Equal(t, updated, got)
+}
+
+func TestProvider_Update_ConcurrentSameVersionSucceedsOnce(t *testing.T) {
+	pc := newTestProviderClient()
+	ctx := context.Background()
+
+	provider, err := pc.Create(ctx, "default", &types.Provider{Name: "openai", Type: "openai"})
+	require.NoError(t, err)
+	for range 200 {
+		assert.Equal(t, 1, countSuccesses(t, func() error {
+			_, err := pc.Update(ctx, "default", provider)
+			return err
+		}))
+		provider, err = pc.Get(ctx, "default", "openai")
+		require.NoError(t, err)
+	}
+}
+
+// countSuccesses calls update from several goroutines at once and returns how
+// many calls succeeded. Every other call must fail with Conflict.
+func countSuccesses(t *testing.T, update func() error) int {
+	t.Helper()
+	var succeeded atomic.Int32
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := update(); err == nil {
+				succeeded.Add(1)
+			} else {
+				assert.True(t, types.IsConflict(err), "got %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	return int(succeeded.Load())
 }
 
 func TestProvider_Update_NotFound(t *testing.T) {

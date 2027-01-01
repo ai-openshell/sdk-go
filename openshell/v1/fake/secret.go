@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
@@ -44,6 +45,10 @@ func copySecret(secret *types.Secret) *types.Secret {
 type fakeSecretClient struct {
 	store      *objectStore[*types.Secret]
 	closedFunc func() bool
+
+	// mu is held from read to write, so that changes to a stored secret do
+	// not overwrite each other.
+	mu sync.Mutex
 }
 
 func newFakeSecretClient(store *objectStore[*types.Secret], closedFunc func() bool) *fakeSecretClient {
@@ -118,15 +123,14 @@ func (c *fakeSecretClient) Update(_ context.Context, workspace, name string, upd
 		return nil, &types.StatusError{Code: types.ErrorInvalidArgument, Message: "secret update must not be nil"}
 	}
 
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	secret, err := c.store.Get(workspace, name)
 	if err != nil {
 		return nil, err
 	}
-	if update.ExpectedResourceVersion != 0 && update.ExpectedResourceVersion != secret.ResourceVersion {
-		return nil, &types.StatusError{
-			Code:    types.ErrorConflict,
-			Message: fmt.Sprintf("secret %q resource version does not match", name),
-		}
+	if err := checkResourceVersion("secret", name, update.ExpectedResourceVersion, secret.ResourceVersion); err != nil {
+		return nil, err
 	}
 	if update.Value == nil && update.Description == nil && update.Labels == nil {
 		return secret, nil
@@ -199,6 +203,8 @@ func (c *fakeSecretClient) Delete(_ context.Context, workspace, name string, opt
 	if c.closedFunc() {
 		return nil, &types.StatusError{Code: types.ErrorUnavailable, Message: "client is closed"}
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	_, existed := c.store.DeleteAndGet(workspace, name)
 	return deletionResult(existed, "", opts)
 }

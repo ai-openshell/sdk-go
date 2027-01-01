@@ -1129,3 +1129,60 @@ func TestCopySandbox_DeepCopiesServiceURLMaps(t *testing.T) {
 	assert.Equal(t, "https://app.example.test/", original.ApplicationServiceURLs[""])
 	assert.Equal(t, "https://gw.example.test/sb/", original.GatewayServiceURLs[""])
 }
+
+func TestSandbox_ProviderChangesRejectStaleResourceVersion(t *testing.T) {
+	sc := newTestSandboxClient()
+	ctx := context.Background()
+
+	sb, err := sc.Create(ctx, "default", "test-sb", &types.SandboxSpec{})
+	require.NoError(t, err)
+	stale := sb.ResourceVersion
+	attached, err := sc.AttachProvider(ctx, "default", "test-sb", "openai", stale)
+	require.NoError(t, err)
+
+	_, err = sc.AttachProvider(ctx, "default", "test-sb", "anthropic", stale)
+	assert.True(t, types.IsConflict(err), "attach: got %v", err)
+	// The gateway checks the version even when there is nothing to change.
+	_, err = sc.AttachProvider(ctx, "default", "test-sb", "openai", stale)
+	assert.True(t, types.IsConflict(err), "attach again: got %v", err)
+	_, err = sc.DetachProvider(ctx, "default", "test-sb", "openai", stale)
+	assert.True(t, types.IsConflict(err), "detach: got %v", err)
+	_, err = sc.DetachProvider(ctx, "default", "test-sb", "missing", stale)
+	assert.True(t, types.IsConflict(err), "detach missing: got %v", err)
+
+	got, err := sc.Get(ctx, "default", "test-sb")
+	require.NoError(t, err)
+	assert.Equal(t, attached.Sandbox, got)
+
+	// Zero skips the check.
+	detached, err := sc.DetachProvider(ctx, "default", "test-sb", "openai", 0)
+	require.NoError(t, err)
+	assert.True(t, detached.Detached)
+}
+
+func TestSandbox_ConcurrentAttachKeepsEveryProvider(t *testing.T) {
+	sc := newTestSandboxClient()
+	ctx := context.Background()
+
+	const rounds, attaches = 50, 16
+	for r := range rounds {
+		name := fmt.Sprintf("sb-%d", r)
+		_, err := sc.Create(ctx, "default", name, &types.SandboxSpec{})
+		require.NoError(t, err)
+
+		var wg sync.WaitGroup
+		for i := range attaches {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, err := sc.AttachProvider(ctx, "default", name, fmt.Sprintf("p-%d", i), 0)
+				assert.NoError(t, err)
+			}()
+		}
+		wg.Wait()
+
+		sb, err := sc.Get(ctx, "default", name)
+		require.NoError(t, err)
+		require.Len(t, sb.Spec.Providers, attaches)
+	}
+}

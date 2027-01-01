@@ -97,11 +97,11 @@ additive concrete-client accessors such as `SandboxTemplates()`:
 
 | Accessor | Interface | Behavior |
 |----------|-----------|----------|
-| `Sandboxes()` | `SandboxInterface` | Full CRUD, Watch, WaitReady |
+| `Sandboxes()` | `SandboxInterface` | Full CRUD, Watch, WaitReady; provider attach and detach with version checks |
 | `SandboxUpdates()` | `SandboxUpdatesInterface` | [Returns Unimplemented](sandbox-updates.md) |
 | `SandboxTemplates()` | `SandboxTemplateInterface` | Full CRUD |
 | `SandboxRootfsTarStaging()` | `SandboxRootfsTarStagingInterface` | Returns `Unimplemented` because staging requires the gateway filesystem |
-| `Providers()` | `ProviderInterface` | Full CRUD, Ensure |
+| `Providers()` | `ProviderInterface` | Full CRUD with version checks on Update, Ensure |
 | `Secrets()` | `SecretInterface` | Create, Get, filtered List, Update and Delete with version checks; Create checks and normalizes refresh endpoints as the gateway does; Delete never refuses a referenced secret, since the fake does not track refresh references |
 | `Workspaces()` | `WorkspaceInterface` | Full CRUD, Members |
 | `Health()` | `HealthInterface` | Configurable result |
