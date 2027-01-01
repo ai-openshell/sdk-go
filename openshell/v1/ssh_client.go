@@ -111,6 +111,7 @@ func (s *sshClient) Tunnel(ctx context.Context, workspace, sandboxName string, p
 		streamCtx: streamCtx,
 		cancel:    cancel,
 		dataCh:    make(chan []byte, 64),
+		ended:     make(chan struct{}),
 		done:      make(chan struct{}),
 	}
 	go conn.readLoop()

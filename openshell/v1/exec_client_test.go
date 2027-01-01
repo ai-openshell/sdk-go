@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -917,6 +918,53 @@ func TestExecInteractive_Resize(t *testing.T) {
 
 	err = session.Resize(120, 40)
 	require.NoError(t, err)
+}
+
+func TestExecInteractive_InputAfterRPCEnds(t *testing.T) {
+	// More output events than dataCh holds, so readLoop cannot reach the status
+	// without help.
+	output := bytes.Repeat([]byte("0123456789"), 20)
+	var events []*pb.ExecSandboxEvent
+	for i := range output {
+		events = append(events, &pb.ExecSandboxEvent{
+			Payload: &pb.ExecSandboxEvent_Stdout{Stdout: &pb.ExecSandboxStdout{Data: output[i : i+1]}},
+		})
+	}
+	for name, rpcErr := range map[string]error{
+		"clean":  nil,
+		"failed": status.Error(codes.FailedPrecondition, "sandbox is not ready"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			mock := &mockExecServer{
+				interactiveEvents:    append(slices.Clone(events), exitEvent()),
+				interactiveStopInput: true,
+				interactiveFinalErr:  rpcErr,
+			}
+			client, cleanup := setupExecTest(t, mock)
+			defer cleanup()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			session, err := client.Interactive(ctx, "default", "test-sandbox", []string{"cat"}, 80, 24)
+			require.NoError(t, err)
+			defer func() { _ = session.Close() }()
+
+			for err == nil {
+				_, err = session.Write([]byte("x"))
+			}
+			resizeErr := session.Resize(120, 40)
+			body, readErr := io.ReadAll(session)
+			require.Equal(t, output, body)
+			if rpcErr == nil {
+				require.Equal(t, io.EOF, err)
+				require.Equal(t, io.EOF, resizeErr)
+				require.NoError(t, readErr)
+				return
+			}
+			require.True(t, IsConflict(err), "Write returned %v", err)
+			require.Equal(t, err, resizeErr)
+			require.Equal(t, err, readErr)
+		})
+	}
 }
 
 func TestExecInteractive_ServerError(t *testing.T) {

@@ -76,6 +76,7 @@ func (t *tcpClient) Forward(ctx context.Context, workspace, sandboxName string, 
 		streamCtx: streamCtx,
 		cancel:    cancel,
 		dataCh:    make(chan []byte, 64),
+		ended:     make(chan struct{}),
 		done:      make(chan struct{}),
 	}
 	go conn.readLoop()
@@ -293,9 +294,11 @@ func (tl *tunnelListener) bridge(local net.Conn, tunnel io.ReadWriteCloser) {
 		if err == nil {
 			err = halfClose(tunnel)
 		}
-		// io.EOF from a tunnel write means the RPC has already ended. The rest
-		// of the reply may still be queued, so the download side closes.
-		if err != nil && !errors.Is(err, io.EOF) {
+		// io.EOF or a StatusError from a tunnel write means the RPC has already
+		// ended. The rest of the reply may still be queued, so the download side
+		// closes.
+		var rpcErr *StatusError
+		if err != nil && !errors.Is(err, io.EOF) && !errors.As(err, &rpcErr) {
 			closeBoth()
 		}
 	}()
@@ -433,6 +436,9 @@ type tcpForwardConn struct {
 	writeClosed bool
 	writeErr    error
 	dataCh      chan []byte
+	endOnce     sync.Once
+	ended       chan struct{} // closed when Send reports that the RPC has ended
+	rest        []byte        // data after dataCh, set before dataCh is closed
 	done        chan struct{}
 	errOnce     sync.Once
 	err         error
@@ -458,10 +464,16 @@ func (c *tcpForwardConn) readLoop() {
 		if data == nil {
 			continue
 		}
+		if len(c.rest) > 0 {
+			c.rest = append(c.rest, data...)
+			continue
+		}
 		dataCopy := make([]byte, len(data))
 		copy(dataCopy, data)
 		select {
 		case c.dataCh <- dataCopy:
+		case <-c.ended:
+			c.rest = dataCopy
 		case <-c.streamCtx.Done():
 			// dataCopy is lost, so Read must not end with a clean EOF.
 			c.setErr(converter.FromGRPCError(status.FromContextError(c.streamCtx.Err()).Err()))
@@ -482,6 +494,9 @@ func (c *tcpForwardConn) Read(p []byte) (int, error) {
 
 	data, ok := <-c.dataCh
 	if !ok {
+		data, c.rest = c.rest, nil
+	}
+	if !ok && len(data) == 0 {
 		if c.err != nil {
 			return 0, c.err
 		}
@@ -503,11 +518,28 @@ func (c *tcpForwardConn) Write(p []byte) (int, error) {
 		}
 		return 0, io.ErrClosedPipe
 	}
-	return sendChunks(p, func(data []byte) error {
+	n, err := sendChunks(p, func(data []byte) error {
 		return c.stream.Send(&pb.TcpForwardFrame{
 			Payload: &pb.TcpForwardFrame_Data{Data: data},
 		})
 	})
+	return n, c.sendError(err)
+}
+
+// sendError replaces the io.EOF that Send returns once the RPC has ended with
+// the RPC's own error. It stays io.EOF if the RPC succeeded. The status comes
+// after any data still in the transport, so readLoop moves that data to rest
+// instead of waiting for Read.
+func (c *tcpForwardConn) sendError(err error) error {
+	if err != io.EOF {
+		return err
+	}
+	c.endOnce.Do(func() { close(c.ended) })
+	<-c.done
+	if c.err != nil {
+		return c.err
+	}
+	return io.EOF
 }
 
 // CloseWrite half-closes the upload side. The reply path stays open.

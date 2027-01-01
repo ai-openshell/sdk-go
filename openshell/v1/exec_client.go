@@ -293,6 +293,9 @@ type interactiveSession struct {
 	closeOnce     sync.Once
 	closeErr      error
 	dataCh        chan []byte
+	endOnce       sync.Once
+	ended         chan struct{} // closed when Send reports that the RPC has ended
+	rest          []byte        // output after dataCh, set before dataCh is closed
 	done          chan struct{}
 	errOnce       sync.Once
 	err           error
@@ -307,6 +310,7 @@ func newInteractiveSession(ctx context.Context, cancel context.CancelFunc, strea
 		stream: stream,
 		cancel: cancel,
 		dataCh: make(chan []byte, 64),
+		ended:  make(chan struct{}),
 		done:   make(chan struct{}),
 	}
 	go s.readLoop(ctx)
@@ -349,8 +353,14 @@ func (s *interactiveSession) readLoop(ctx context.Context) {
 			s.hasExitCode = true
 			continue
 		}
+		if len(s.rest) > 0 {
+			s.rest = append(s.rest, chunk.Data...)
+			continue
+		}
 		select {
 		case s.dataCh <- chunk.Data:
+		case <-s.ended:
+			s.rest = chunk.Data
 		case <-ctx.Done():
 			s.setErr(converter.FromGRPCError(status.FromContextError(ctx.Err()).Err()))
 			return
@@ -367,6 +377,9 @@ func (s *interactiveSession) Read(p []byte) (int, error) {
 
 	data, ok := <-s.dataCh
 	if !ok {
+		data, s.rest = s.rest, nil
+	}
+	if !ok && len(data) == 0 {
 		if s.err != nil {
 			return 0, s.err
 		}
@@ -385,11 +398,28 @@ func (s *interactiveSession) Write(p []byte) (int, error) {
 	if s.inputClosed {
 		return 0, io.ErrClosedPipe
 	}
-	return sendChunks(p, func(data []byte) error {
+	n, err := sendChunks(p, func(data []byte) error {
 		return s.stream.Send(&pb.ExecSandboxInput{
 			Payload: &pb.ExecSandboxInput_Stdin{Stdin: data},
 		})
 	})
+	return n, s.sendError(err)
+}
+
+// sendError replaces the io.EOF that Send returns once the RPC has ended with
+// the RPC's own error. It stays io.EOF if the RPC succeeded. The status comes
+// after any output still in the transport, so readLoop moves that output to
+// rest instead of waiting for Read.
+func (s *interactiveSession) sendError(err error) error {
+	if err != io.EOF {
+		return err
+	}
+	s.endOnce.Do(func() { close(s.ended) })
+	<-s.done
+	if s.err != nil {
+		return s.err
+	}
+	return io.EOF
 }
 
 func (s *interactiveSession) Resize(cols, rows uint32) error {
@@ -406,10 +436,7 @@ func (s *interactiveSession) Resize(cols, rows uint32) error {
 			},
 		},
 	})
-	if err != nil {
-		return converter.FromGRPCError(err)
-	}
-	return nil
+	return s.sendError(converter.FromGRPCError(err))
 }
 
 func (s *interactiveSession) ExitCode() (int, error) {
