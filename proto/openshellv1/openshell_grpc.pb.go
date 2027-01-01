@@ -4081,10 +4081,29 @@ const (
 // Experimental: application ingress consumers discover routes independently of sandbox
 // management. The installation-report contract requires coordinated gateway,
 // supervisor, and discovery-consumer upgrades; mixed lease/report versions are unsupported.
+//
+// Authorization:
+//   - The authorization options below apply to user/API identities (bearer/OIDC):
+//     named selectors require `sandbox:read` (when scope enforcement is enabled)
+//     and workspace `user` access, while platform admins bypass membership checks;
+//     `all_workspaces` requires an explicit configured platform-admin role
+//     (LocalDev identities are exempt when `allow_unauthenticated_users` is enabled).
+//   - Operator mTLS certificates (`OU=operator`) carry implicit platform-admin
+//     authority and bypass workspace membership checks when operator auth is enabled.
+//   - Opt-in `OU=discovery` mTLS certificates (`mtls_auth.discovery_enabled = true`)
+//     carry installation-wide, read-only discovery authority across named and
+//     `all_workspaces` selectors, independently of user/operator authorization, and
+//     grant no user, operator, admin, or application-request authority.
 type ServiceDiscoveryClient interface {
 	// Read installed application routes; expires_at is a consumer refresh hint.
+	// Accepts user/API identities per the authorization option below or an
+	// opt-in `OU=discovery` mTLS certificate.
 	GetServiceRouteSnapshot(ctx context.Context, in *GetServiceRouteSnapshotRequest, opts ...grpc.CallOption) (*GetServiceRouteSnapshotResponse, error)
-	// Full replacement views; reauthorize during the bounded watch lifetime.
+	// Full replacement views; reauthorize during the bounded 1-minute watch lifetime.
+	// Accepts user/API identities per the authorization option below or an
+	// opt-in `OU=discovery` mTLS certificate. Explicit single-workspace watches
+	// are capped at 16 per workspace per gateway process (`all_workspaces` bypasses
+	// per-workspace tenant quotas).
 	WatchServiceRoutes(ctx context.Context, in *WatchServiceRoutesRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[WatchServiceRoutesResponse], error)
 }
 
@@ -4132,10 +4151,29 @@ type ServiceDiscovery_WatchServiceRoutesClient = grpc.ServerStreamingClient[Watc
 // Experimental: application ingress consumers discover routes independently of sandbox
 // management. The installation-report contract requires coordinated gateway,
 // supervisor, and discovery-consumer upgrades; mixed lease/report versions are unsupported.
+//
+// Authorization:
+//   - The authorization options below apply to user/API identities (bearer/OIDC):
+//     named selectors require `sandbox:read` (when scope enforcement is enabled)
+//     and workspace `user` access, while platform admins bypass membership checks;
+//     `all_workspaces` requires an explicit configured platform-admin role
+//     (LocalDev identities are exempt when `allow_unauthenticated_users` is enabled).
+//   - Operator mTLS certificates (`OU=operator`) carry implicit platform-admin
+//     authority and bypass workspace membership checks when operator auth is enabled.
+//   - Opt-in `OU=discovery` mTLS certificates (`mtls_auth.discovery_enabled = true`)
+//     carry installation-wide, read-only discovery authority across named and
+//     `all_workspaces` selectors, independently of user/operator authorization, and
+//     grant no user, operator, admin, or application-request authority.
 type ServiceDiscoveryServer interface {
 	// Read installed application routes; expires_at is a consumer refresh hint.
+	// Accepts user/API identities per the authorization option below or an
+	// opt-in `OU=discovery` mTLS certificate.
 	GetServiceRouteSnapshot(context.Context, *GetServiceRouteSnapshotRequest) (*GetServiceRouteSnapshotResponse, error)
-	// Full replacement views; reauthorize during the bounded watch lifetime.
+	// Full replacement views; reauthorize during the bounded 1-minute watch lifetime.
+	// Accepts user/API identities per the authorization option below or an
+	// opt-in `OU=discovery` mTLS certificate. Explicit single-workspace watches
+	// are capped at 16 per workspace per gateway process (`all_workspaces` bypasses
+	// per-workspace tenant quotas).
 	WatchServiceRoutes(*WatchServiceRoutesRequest, grpc.ServerStreamingServer[WatchServiceRoutesResponse]) error
 	mustEmbedUnimplementedServiceDiscoveryServer()
 }
