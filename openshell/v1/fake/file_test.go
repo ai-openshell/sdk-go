@@ -4,6 +4,7 @@
 package fake
 
 import (
+	"bytes"
 	"context"
 	"testing"
 
@@ -49,4 +50,25 @@ func TestFile_Download_ClosedClient(t *testing.T) {
 	err := fc.Download(ctx, "default", "test-sandbox", "/remote/file.txt", "/local/file.txt")
 	require.Error(t, err)
 	assert.True(t, types.IsUnavailable(err))
+}
+
+func TestFile_UploadArchive_Unimplemented(t *testing.T) {
+	fc := newFakeFileClient(func() bool { return false })
+	err := fc.UploadArchive(context.Background(), "default", "test-sandbox", "/sandbox/work", bytes.NewReader(nil))
+	require.Error(t, err)
+	assert.True(t, types.IsUnimplemented(err))
+}
+
+func TestFile_UploadArchive_RejectsInvalidArguments(t *testing.T) {
+	fc := newFakeFileClient(func() bool { return false })
+	ctx := context.Background()
+	err := fc.UploadArchive(ctx, "default", "", "/sandbox/work", bytes.NewReader(nil))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "sandbox name must not be empty")
+	err = fc.UploadArchive(ctx, "default", "test-sandbox", "", bytes.NewReader(nil))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "remote directory must not be empty")
+	err = fc.UploadArchive(ctx, "default", "test-sandbox", "/sandbox/work", nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "archive reader must not be nil")
 }

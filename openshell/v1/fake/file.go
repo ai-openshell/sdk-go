@@ -5,6 +5,7 @@ package fake
 
 import (
 	"context"
+	"io"
 
 	v1 "github.com/ai-openshell/sdk-go/openshell/v1"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
@@ -35,6 +36,23 @@ func (c *fakeFileClient) Upload(_ context.Context, _, sandboxName, _, remotePath
 		return &types.StatusError{Code: types.ErrorInvalidArgument, Message: "remote path must not be empty"}
 	}
 	return &types.StatusError{Code: types.ErrorUnimplemented, Message: "Upload is not supported by the fake client"}
+}
+
+// UploadArchive returns Unimplemented.
+func (c *fakeFileClient) UploadArchive(_ context.Context, _, sandboxName, remoteDirectory string, archive io.Reader) error {
+	if c.closedFunc() {
+		return &types.StatusError{Code: types.ErrorUnavailable, Message: "client is closed"}
+	}
+	if sandboxName == "" {
+		return &types.StatusError{Code: types.ErrorInvalidArgument, Message: "sandbox name must not be empty"}
+	}
+	if remoteDirectory == "" {
+		return &types.StatusError{Code: types.ErrorInvalidArgument, Message: "remote directory must not be empty"}
+	}
+	if archive == nil {
+		return &types.StatusError{Code: types.ErrorInvalidArgument, Message: "archive reader must not be nil"}
+	}
+	return &types.StatusError{Code: types.ErrorUnimplemented, Message: "UploadArchive is not supported by the fake client"}
 }
 
 // Download returns Unimplemented.

@@ -53,25 +53,13 @@ func (s *sshClient) RevokeSession(ctx context.Context, _, token string, opts ...
 }
 
 func (s *sshClient) Tunnel(ctx context.Context, workspace, sandboxName string, port uint32, opts ...TunnelOption) (io.ReadWriteCloser, error) {
-	if sandboxName == "" {
-		return nil, &StatusError{
-			Code:    ErrorInvalidArgument,
-			Message: "sandbox name must not be empty",
-		}
-	}
-	if port == 0 || port > 65535 {
-		return nil, &StatusError{
-			Code:    ErrorInvalidArgument,
-			Message: fmt.Sprintf("port must be in range 1-65535, got %d", port),
-		}
+	if err := validateTunnelArgs(sandboxName, port); err != nil {
+		return nil, err
 	}
 	owner, err := sandboxOwner(ctx, s.sandboxes, workspace, sandboxName)
 	if err != nil {
 		return nil, err
 	}
-
-	var cfg tunnelConfig
-	options.Apply(&cfg, opts)
 
 	session, err := s.CreateSession(ctx, workspace, sandboxName)
 	if err != nil {
@@ -85,13 +73,75 @@ func (s *sshClient) Tunnel(ctx context.Context, workspace, sandboxName string, p
 		}
 	}()
 
+	conn, err := s.openTunnel(ctx, owner, workspace, sandboxName, session.Token, opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	revokeSession = false
+
+	t := &sshTunnel{
+		tcpForwardConn: conn,
+		revokeFunc: func() {
+			s.revokeSessionForCleanup(workspace, session.Token)
+		},
+	}
+
+	// Auto-revoke the SSH session when the parent context is cancelled.
+	// The done channel closes after readLoop exits (stream fully drained),
+	// so Close() won't race with an active stream.
+	go func() {
+		<-conn.done
+		_ = t.Close()
+	}()
+
+	return t, nil
+}
+
+// tunnelWithToken opens the sandbox SSH relay using an SSH session token the
+// caller already created. The caller keeps the session and revokes it after
+// the tunnel closes; this mirrors the CLI's one-session-per-operation flow.
+func (s *sshClient) tunnelWithToken(ctx context.Context, workspace, sandboxName, token string, port uint32, opts ...TunnelOption) (io.ReadWriteCloser, error) {
+	if err := validateTunnelArgs(sandboxName, port); err != nil {
+		return nil, err
+	}
+	if token == "" {
+		return nil, &StatusError{Code: ErrorInvalidArgument, Message: "SSH session token must not be empty"}
+	}
+	owner, err := sandboxOwner(ctx, s.sandboxes, workspace, sandboxName)
+	if err != nil {
+		return nil, err
+	}
+	return s.openTunnel(ctx, owner, workspace, sandboxName, token, opts...)
+}
+
+func validateTunnelArgs(sandboxName string, port uint32) error {
+	if sandboxName == "" {
+		return &StatusError{
+			Code:    ErrorInvalidArgument,
+			Message: "sandbox name must not be empty",
+		}
+	}
+	if port == 0 || port > 65535 {
+		return &StatusError{
+			Code:    ErrorInvalidArgument,
+			Message: fmt.Sprintf("port must be in range 1-65535, got %d", port),
+		}
+	}
+	return nil
+}
+
+func (s *sshClient) openTunnel(ctx context.Context, owner, workspace, sandboxName, token string, opts ...TunnelOption) (*tcpForwardConn, error) {
+	var cfg tunnelConfig
+	options.Apply(&cfg, opts)
+
 	initFrame := &pb.TcpForwardFrame{
 		Payload: &pb.TcpForwardFrame_Init{
 			Init: &pb.TcpForwardInit{
 				Sandbox:            sandboxName,
 				Workspace:          workspace,
 				ServiceId:          cfg.serviceID,
-				AuthorizationToken: session.Token,
+				AuthorizationToken: token,
 				Target: &pb.TcpForwardInit_Ssh{
 					Ssh: &pb.SshRelayTarget{},
 				},
@@ -114,25 +164,7 @@ func (s *sshClient) Tunnel(ctx context.Context, workspace, sandboxName string, p
 		done:      make(chan struct{}),
 	}
 	go conn.readLoop()
-
-	revokeSession = false
-
-	t := &sshTunnel{
-		tcpForwardConn: conn,
-		revokeFunc: func() {
-			s.revokeSessionForCleanup(workspace, session.Token)
-		},
-	}
-
-	// Auto-revoke the SSH session when the parent context is cancelled.
-	// The done channel closes after readLoop exits (stream fully drained),
-	// so Close() won't race with an active stream.
-	go func() {
-		<-conn.done
-		_ = t.Close()
-	}()
-
-	return t, nil
+	return conn, nil
 }
 
 func (s *sshClient) revokeSessionForCleanup(workspace, token string) {
