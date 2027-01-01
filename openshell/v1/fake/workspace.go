@@ -99,7 +99,9 @@ func (c *fakeWorkspaceClient) List(opts ...v1.ListOptions) (*v1.Pager[*types.Wor
 	if len(opts) > 0 {
 		options = opts[0]
 	}
-	return newSlicePager(c.workspaceStore.ListAll(), options.PageSize, options.PageToken)
+	items := c.workspaceStore.ListAll()
+	sortForList(items, func(ws *types.Workspace) time.Time { return ws.CreatedAt }, workspaceName)
+	return newSlicePager(items, options.PageSize, options.PageToken)
 }
 
 func (c *fakeWorkspaceClient) ListAll(ctx context.Context, opts ...v1.ListOptions) ([]*types.Workspace, error) {
@@ -184,7 +186,9 @@ func (c *fakeWorkspaceClient) ListMembers(workspace string, opts ...v1.ListOptio
 	if len(opts) > 0 {
 		options = opts[0]
 	}
-	return newSlicePager(c.memberStore.List(workspace), options.PageSize, options.PageToken)
+	items := c.memberStore.List(workspace)
+	sortForList(items, func(m *types.WorkspaceMember) time.Time { return m.CreatedAt }, memberName)
+	return newSlicePager(items, options.PageSize, options.PageToken)
 }
 
 func (c *fakeWorkspaceClient) ListAllMembers(ctx context.Context, workspace string, opts ...v1.ListOptions) ([]*types.WorkspaceMember, error) {

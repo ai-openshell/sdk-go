@@ -4,9 +4,13 @@
 package fake
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 )
@@ -76,31 +80,39 @@ func (s *objectStore[T]) Get(workspace, name string) (T, error) {
 	return s.copyFunc(obj), nil
 }
 
-// List returns deep copies of all objects in the given workspace.
+// List returns deep copies of all objects in the given workspace, in key order.
 func (s *objectStore[T]) List(workspace string) []T {
 	prefix := workspace + "/"
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	result := make([]T, 0)
-	for key, obj := range s.items {
+	for _, key := range slices.Sorted(maps.Keys(s.items)) {
 		if strings.HasPrefix(key, prefix) {
-			result = append(result, s.copyFunc(obj))
+			result = append(result, s.copyFunc(s.items[key]))
 		}
 	}
 	return result
 }
 
-// ListAll returns deep copies of all objects across all workspaces.
+// ListAll returns deep copies of all objects across all workspaces, in key order.
 func (s *objectStore[T]) ListAll() []T {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	result := make([]T, 0, len(s.items))
-	for _, obj := range s.items {
-		result = append(result, s.copyFunc(obj))
+	for _, key := range slices.Sorted(maps.Keys(s.items)) {
+		result = append(result, s.copyFunc(s.items[key]))
 	}
 	return result
+}
+
+// sortForList sorts items by creation time, then name, as the gateway does.
+// The sort is stable, so items that tie on both keep the store's key order.
+func sortForList[T any](items []T, createdAt func(T) time.Time, name func(T) string) {
+	slices.SortStableFunc(items, func(a, b T) int {
+		return cmp.Or(createdAt(a).Compare(createdAt(b)), cmp.Compare(name(a), name(b)))
+	})
 }
 
 // Update replaces an existing object in the store within the given workspace.
